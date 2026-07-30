@@ -1,0 +1,292 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * ----------------------------------------------------------
+ * AuthenticationClient
+ * ----------------------------------------------------------
+ * Клиент Authentication API.
+ *
+ * Выполняет проверку пользователя
+ * на сервере Mail AI.
+ * ----------------------------------------------------------
+ */
+class AuthenticationClient
+{
+
+    /**
+     * Конфигурация.
+     */
+    private array $config;
+
+    /**
+     * Logger.
+     */
+    private Logger $logger;
+
+    /**
+     * Endpoint.
+     */
+    private string $endpoint;
+
+    /**
+     * Token.
+     */
+    private string $token;
+
+    /**
+     * ----------------------------------------------------------
+     * Constructor.
+     * ----------------------------------------------------------
+     */
+    public function __construct(array $config)
+    {
+
+        $this->config = $config;
+
+        $this->logger = new Logger($config);
+
+        $this->endpoint =
+            rtrim(
+                $config['transport']['auth_endpoint'],
+                '/'
+            );
+
+        $this->token =
+            $config['transport']['token'];
+
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Проверка пользователя.
+     * ----------------------------------------------------------
+     */
+    public function check(
+
+        int $telegramId,
+
+        ?string $telegramUsername,
+
+        ?string $firstName,
+
+        ?string $lastName
+
+    ): array
+    {
+
+$payload = [
+
+    'action' => 'check',
+
+    'token' =>
+
+        $this->token,
+
+    'telegram_id' =>
+
+        $telegramId,
+
+    'telegram_username' =>
+
+        $telegramUsername,
+
+    'first_name' =>
+
+        $firstName,
+
+    'last_name' =>
+
+        $lastName
+
+];
+
+        return
+
+            $this->request(
+
+                $payload
+
+            );
+
+    }
+/**
+ * ----------------------------------------------------------
+ * Регистрация пользователя.
+ * ----------------------------------------------------------
+ */
+public function register(
+
+    int $telegramId,
+
+    ?string $telegramUsername,
+
+    ?string $firstName,
+
+    ?string $lastName,
+
+    string $password
+
+): array
+{
+
+    $payload = [
+
+        'action' => 'register',
+
+        'token' =>
+
+            $this->token,
+
+        'telegram_id' =>
+
+            $telegramId,
+
+        'telegram_username' =>
+
+            $telegramUsername,
+
+        'first_name' =>
+
+            $firstName,
+
+        'last_name' =>
+
+            $lastName,
+
+        'password' =>
+
+            $password
+
+    ];
+
+    return
+
+        $this->request(
+
+            $payload
+
+        );
+
+}
+    /**
+     * ----------------------------------------------------------
+     * POST JSON.
+     * ----------------------------------------------------------
+     */
+    private function request(array $payload): array
+    {
+
+        $json = json_encode(
+
+            $payload,
+
+            JSON_UNESCAPED_UNICODE |
+            JSON_UNESCAPED_SLASHES
+
+        );
+
+        $curl = curl_init();
+
+        curl_setopt_array($curl,[
+
+            CURLOPT_URL =>
+
+                $this->endpoint,
+
+            CURLOPT_POST => true,
+
+            CURLOPT_RETURNTRANSFER => true,
+
+            CURLOPT_HTTPHEADER => [
+
+                'Content-Type: application/json'
+
+            ],
+
+            CURLOPT_POSTFIELDS =>
+
+                $json
+
+        ]);
+
+        $response = curl_exec($curl);
+
+        if ($response === false) {
+
+            $this->logger->error(
+
+                'auth-client',
+
+                'Curl error',
+
+                [
+
+                    'error' => curl_error($curl)
+
+                ]
+
+            );
+
+            curl_close($curl);
+
+            return [
+
+                'success' => false,
+
+                'message' => 'curl_error'
+
+            ];
+
+        }
+
+        $http = curl_getinfo(
+
+            $curl,
+
+            CURLINFO_HTTP_CODE
+
+        );
+
+        curl_close($curl);
+
+        if ($http != 200) {
+
+            return [
+
+                'success' => false,
+
+                'message' => 'http_error',
+
+                'http_code' => $http
+
+            ];
+
+        }
+
+        $answer = json_decode(
+
+            $response,
+
+            true
+
+        );
+
+        if (!is_array($answer)) {
+
+            return [
+
+                'success' => false,
+
+                'message' => 'invalid_json'
+
+            ];
+
+        }
+
+        return $answer;
+
+    }
+
+}

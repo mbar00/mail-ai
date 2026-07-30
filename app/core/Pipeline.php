@@ -385,9 +385,13 @@ $result->summary =
      * NN_h  -> последние NN часов
      * ----------------------------------------------------------
      */
-    public function process(
-        ?string $mode = null
-    ): array
+  
+  public function process(
+    int $telegramId,
+    ?string $mode = null
+): array
+  
+
     {
 
         $results = [];
@@ -405,20 +409,49 @@ $result->summary =
                 $this->getUids(
                     $mode
                 );
-
+            $this->logger->info(
+    'pipeline',
+    'UID list received',
+    [
+        'count' => count($uids),
+        'uids' => $uids
+    ]
+);
+$this->logger->info(
+    'pipeline',
+    'Start processing loop'
+);
             foreach (
-
+                
                 $uids as $uid
 
             ) {
-
+$this->logger->info(
+    'pipeline',
+    'Processing UID',
+    [
+        'uid' => $uid
+    ]
+);
                 $results[] =
 
                     $this->processUid(
                         $uid
                     );
-
+$this->logger->info(
+    'pipeline',
+    'UID processed',
+    [
+        'uid' => $uid
+    ]
+);
             }
+
+$this->logger->info(
+    'pipeline',
+    'Processing completed'
+);
+
 
         }
         finally {

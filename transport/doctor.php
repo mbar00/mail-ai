@@ -1,0 +1,15 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/config.php';
+
+require_once __DIR__ . '/core/Logger.php';
+require_once __DIR__ . '/core/Base.php';
+require_once __DIR__ . '/core/Prompt.php';
+require_once __DIR__ . '/core/AIClient.php';
+require_once __DIR__ . '/core/Doctor.php';
+
+$doctor = new Doctor($config);
+
+$doctor->run();

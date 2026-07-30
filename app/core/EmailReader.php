@@ -45,8 +45,11 @@ public const MODE_HOURS = 3;
     /**
      * Настройки IMAP.
      */
-    private array $imapConfig;
+  private array $imapConfig = [];
 
+private int $userId;
+
+private ProfileRepository $profileRepository;
     /**
      * Каталог вложений.
      */
@@ -67,28 +70,63 @@ public const MODE_HOURS = 3;
      * Конструктор.
      * ----------------------------------------------------------
      */
-    public function __construct(array $config)
-    {
+public function __construct(
+    array $config,
+    int $userId
+)
+{
+    parent::__construct($config);
 
-        parent::__construct($config);
+    $this->userId = $userId;
 
-        $this->imapConfig =
-            $this->config['imap'];
+    require_once __DIR__ . '/Database.php';
+    require_once __DIR__ . '/ProfileRepository.php';
 
-        $this->attachmentsPath =
-            rtrim(
-                $this->imapConfig['attachments_path'],
-                DIRECTORY_SEPARATOR
-            );
+    $database = new Database($config);
 
-        $this->maxAttachmentSize =
-            (int)$this->imapConfig['max_attachment_size'];
+    $this->profileRepository =
+        new ProfileRepository($database);
 
-        $this->cacheFile =
-            dirname(__DIR__) .
-            '/cache/emails.json';
+    $this->attachmentsPath =
+        rtrim(
+            $this->config['imap']['attachments_path'],
+            DIRECTORY_SEPARATOR
+        );
+
+    $this->maxAttachmentSize =
+        (int)$this->config['imap']['max_attachment_size'];
+
+    $this->cacheFile =
+        dirname(__DIR__) .
+        '/cache/emails.json';
+}
+
+private function loadProfile(): bool
+{
+    $profile =
+        $this->profileRepository->findByUserId(
+            $this->userId
+        );
+
+    if ($profile === null) {
+
+        return false;
 
     }
+
+    $this->imapConfig = [
+
+        'host'       => $profile['imap_host'],
+        'port'       => (int)$profile['imap_port'],
+        'encryption' => $profile['encryption'],
+        'folder'     => 'INBOX',
+        'username'   => $profile['login'],
+        'password'   => $profile['password']
+
+    ];
+
+    return true;
+}
 
     /**
      * ----------------------------------------------------------
@@ -130,6 +168,15 @@ public const MODE_HOURS = 3;
         if ($this->imap !== false) {
             return;
         }
+
+if (!$this->loadProfile()) {
+
+    throw new RuntimeException(
+        '__NO_PROFILE__'
+    );
+
+}
+
 
 $mailbox = $this->getMailboxString();
 
@@ -546,7 +593,40 @@ private function getUidsSinceHours(
 
 }
 
+/**
+ * ----------------------------------------------------------
+ * Получить UID непрочитанных писем.
+ *
+ * Публичный метод для Pipeline.
+ * ----------------------------------------------------------
+ */
+public function getUnreadUids(): array
+{
 
+    return
+
+        $this->getUnseenUids();
+
+}
+/**
+ * ----------------------------------------------------------
+ * Получить UID писем за последние N часов.
+ * ----------------------------------------------------------
+ */
+public function getRecentUids(
+    int $hours
+): array
+{
+
+    return
+
+        $this->getUidsSinceHours(
+
+            $hours
+
+        );
+
+}
 
 
 

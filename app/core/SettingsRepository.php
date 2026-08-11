@@ -242,4 +242,31 @@ class SettingsRepository
 
     }
 
+
+
+
+public function getJson(
+    string $key
+): ?array
+{
+
+    $value = $this->get($key);
+
+    if ($value === null) {
+        return null;
+    }
+
+    $json = json_decode($value, true);
+
+    if (!is_array($json)) {
+        return null;
+    }
+
+    return $json;
+
+}
+
+
+
+
 }

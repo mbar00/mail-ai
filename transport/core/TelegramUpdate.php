@@ -29,20 +29,28 @@ class TelegramUpdate
     private array $message;
 
     /**
+     * Callback Query.
+     */
+    private array $callbackQuery;
+
+    /**
      * ----------------------------------------------------------
      * Constructor.
      * ----------------------------------------------------------
      */
-    public function __construct(array $update)
-    {
+public function __construct(array $update)
+{
+    $this->data = $update;
 
-        $this->data = $update;
+    $this->callbackQuery =
+        $update['callback_query']
+        ?? [];
 
-        $this->message =
-            $update['message']
-            ?? [];
-
-    }
+    $this->message =
+        $update['message']
+        ?? $this->callbackQuery['message']
+        ?? [];
+}
 
     /**
      * ----------------------------------------------------------
@@ -82,6 +90,15 @@ class TelegramUpdate
     public function getChatId(): int
     {
 
+        if ($this->hasCallback()) {
+
+            return (int)(
+                $this->callbackQuery['message']['chat']['id']
+                ?? 0
+            );
+
+        }
+
         return (int)(
             $this->message['chat']['id']
             ?? 0
@@ -96,6 +113,15 @@ class TelegramUpdate
      */
     public function getUserId(): int
     {
+
+        if ($this->hasCallback()) {
+
+            return (int)(
+                $this->callbackQuery['from']['id']
+                ?? 0
+            );
+
+        }
 
         return (int)(
             $this->message['from']['id']
@@ -112,6 +138,15 @@ class TelegramUpdate
     public function getUsername(): string
     {
 
+        if ($this->hasCallback()) {
+
+            return (string)(
+                $this->callbackQuery['from']['username']
+                ?? ''
+            );
+
+        }
+
         return (string)(
             $this->message['from']['username']
             ?? ''
@@ -127,6 +162,15 @@ class TelegramUpdate
     public function getFirstName(): string
     {
 
+        if ($this->hasCallback()) {
+
+            return (string)(
+                $this->callbackQuery['from']['first_name']
+                ?? ''
+            );
+
+        }
+
         return (string)(
             $this->message['from']['first_name']
             ?? ''
@@ -141,6 +185,15 @@ class TelegramUpdate
      */
     public function getLastName(): string
     {
+
+        if ($this->hasCallback()) {
+
+            return (string)(
+                $this->callbackQuery['from']['last_name']
+                ?? ''
+            );
+
+        }
 
         return (string)(
             $this->message['from']['last_name']
@@ -176,6 +229,15 @@ class TelegramUpdate
     public function getChatType(): string
     {
 
+        if ($this->hasCallback()) {
+
+            return (string)(
+                $this->callbackQuery['message']['chat']['type']
+                ?? ''
+            );
+
+        }
+
         return (string)(
             $this->message['chat']['type']
             ?? ''
@@ -193,6 +255,62 @@ class TelegramUpdate
 
         return isset(
             $this->data['message']
+        );
+
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Есть ли callback.
+     * ----------------------------------------------------------
+     */
+    public function hasCallback(): bool
+    {
+
+        return !empty(
+            $this->callbackQuery
+        );
+
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Это callback?
+     * ----------------------------------------------------------
+     */
+    public function isCallback(): bool
+    {
+
+        return $this->hasCallback();
+
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Callback ID.
+     * ----------------------------------------------------------
+     */
+    public function getCallbackId(): string
+    {
+
+        return (string)(
+            $this->callbackQuery['id']
+            ?? ''
+        );
+
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Callback Data.
+     * ----------------------------------------------------------
+     */
+    public function getCallbackData(): string
+    {
+
+        return (string)(
+            $this->callbackQuery['data']
+            ?? ''
         );
 
     }

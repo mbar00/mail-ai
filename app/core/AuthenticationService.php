@@ -397,6 +397,23 @@ $id = $this->users->create(
     'admin'
 
 );
+
+$this->profiles->create([
+
+    'user_id'      => $id,
+    'profile_name' => 'Default',
+    'provider'     => null,
+    'imap_host'    => '',
+    'imap_port'    => 993,
+    'encryption'   => 'ssl',
+    'folder'       => 'INBOX',
+    'email'        => '',
+    'login'        => '',
+    'password'     => '',
+    'is_default'   => 1
+
+]);
+
 $user =
 
     $this->users->findById($id);
@@ -467,6 +484,21 @@ $id = $this->users->create(
     'user'
 
 );
+$this->profiles->create([
+
+    'user_id'      => $id,
+    'profile_name' => 'Default',
+    'provider'     => null,
+    'imap_host'    => '',
+    'imap_port'    => 993,
+    'encryption'   => 'ssl',
+    'folder'       => 'INBOX',
+    'email'        => '',
+    'login'        => '',
+    'password'     => '',
+    'is_default'   => 1
+
+]);
 
             $this->logger->info(
 

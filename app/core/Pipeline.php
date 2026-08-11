@@ -47,37 +47,31 @@ class Pipeline
      * Constructor.
      * ----------------------------------------------------------
      */
-    public function __construct(
-        array $config
-    )
-    {
+  private int $userId;
 
-        $this->config = $config;
+public function __construct(
+    array $config,
+    int $userId
+)
+{
+    $this->config = $config;
+    $this->userId = $userId;
 
-        $this->reader =
-            new EmailReader(
-                $config
-            );
+    $this->reader = new EmailReader(
+        $config,
+        $userId
+    );
 
-        $this->formatter =
-            new EmailFormatter();
+    $this->formatter = new EmailFormatter();
 
-        $this->renderer =
-            new PromptRenderer(
-                $config
-            );
+    $this->renderer = new PromptRenderer($config);
 
-        $this->ai =
-            new AIClient(
-                $config
-            );
+    $this->ai = new AIClient($config);
 
-        $this->logger =
-            new Logger(
-                $config
-            );
+    $this->logger = new Logger($config);
 
-    }
+
+}
 
     /**
      * ----------------------------------------------------------
@@ -267,37 +261,24 @@ if (
      * Заглушка для тестирования Pipeline.
      */
 
-    $ai = [
-
-        'success' => true,
-
-        'content' =>
-            "=== AI DISABLED ===\n\n" .
-            $prompt
-
-    ];
+    $summary =
+        "=== AI DISABLED ===\n\n" .
+        $prompt;
 
 }
 else {
 
-    $ai =
+    /*
+     * ask() сам выбросит RuntimeException,
+     * если ИИ ответил с ошибкой.
+     */
+
+    $summary =
         $this->ai->ask(
             $prompt
         );
-
-}
-
-if (
-    empty($ai['success'])
-) {
-
-    throw new RuntimeException(
-
-        $ai['error']
-        ?? 'AI error'
-
-    );
-
+// error_log('========== PIPELINE AI RESULT ==========');
+// error_log($summary);
 }
 
 /*
@@ -314,66 +295,67 @@ $result->message = $message;
 
 $result->prompt = $prompt;
 
-$result->summary =
-    $ai['content'];
-        }
-        catch (Throwable $e) {
+$result->summary = $summary;
 
-            $result->success =
-                false;
+}
+catch (Throwable $e) {
 
-            $result->error =
-                $e->getMessage();
+    $result->success =
+        false;
 
-            $this->logger->error(
+    $result->error =
+        $e->getMessage();
 
-                'pipeline',
+    $this->logger->error(
 
-                'Pipeline failed',
+        'pipeline',
 
-                [
+        'Pipeline failed',
 
-                    'uid' =>
-                        $uid,
+        [
 
-                    'exception' =>
-                        get_class($e),
+            'uid' =>
+                $uid,
 
-                    'message' =>
-                        $e->getMessage(),
+            'exception' =>
+                get_class($e),
 
-                    'file' =>
-                        $e->getFile(),
+            'message' =>
+                $e->getMessage(),
 
-                    'line' =>
-                        $e->getLine()
+            'file' =>
+                $e->getFile(),
 
-                ]
+            'line' =>
+                $e->getLine()
 
-            );
+        ]
 
-        }
-        finally {
+    );
 
-            $result->finishedAt =
-                microtime(true);
+}
+finally {
 
-            $result->duration =
+    $result->finishedAt =
+        microtime(true);
 
-                round(
+    $result->duration =
 
-                    $result->finishedAt -
+        round(
 
-                    $result->startedAt,
+            $result->finishedAt -
 
-                    3
+            $result->startedAt,
 
-                );
+            3
 
-        }
+        );
 
-        return $result;
+}
 
+// error_log('========== PIPELINE RESULT ==========');
+// error_log(print_r($result, true));
+return $result;
     }
 
     /**
@@ -386,8 +368,7 @@ $result->summary =
      * ----------------------------------------------------------
      */
   
-  public function process(
-    int $telegramId,
+public function process(
     ?string $mode = null
 ): array
   

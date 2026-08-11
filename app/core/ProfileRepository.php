@@ -161,27 +161,31 @@ public function __construct(Database $database)
 
             "INSERT INTO mai_profiles
             (
-                user_id,
-                profile_name,
-                imap_host,
-                imap_port,
-                encryption,
-                email,
-                login,
-                password,
-                is_default
+user_id,
+profile_name,
+provider,
+imap_host,
+imap_port,
+encryption,
+folder,
+email,
+login,
+password,
+is_default
             )
             VALUES
             (
-                :user_id,
-                :profile_name,
-                :imap_host,
-                :imap_port,
-                :encryption,
-                :email,
-                :login,
-                :password,
-                :is_default
+:user_id,
+:profile_name,
+:provider,
+:imap_host,
+:imap_port,
+:encryption,
+:folder,
+:email,
+:login,
+:password,
+:is_default
             )";
 
         $stmt =
@@ -212,13 +216,15 @@ public function __construct(Database $database)
 
             "UPDATE mai_profiles
                 SET
-                    profile_name = :profile_name,
-                    imap_host = :imap_host,
-                    imap_port = :imap_port,
-                    encryption = :encryption,
-                    email = :email,
-                    login = :login,
-                    password = :password
+profile_name = :profile_name,
+provider     = :provider,
+imap_host    = :imap_host,
+imap_port    = :imap_port,
+encryption   = :encryption,
+folder       = :folder,
+email        = :email,
+login        = :login,
+password     = :password
               WHERE id = :id";
 
         $stmt =
@@ -227,7 +233,59 @@ public function __construct(Database $database)
         $stmt->execute($profile);
 
     }
+public function updateField(
+    int $userId,
+    string $field,
+    string $value
+): bool
+{
 
+    $allowed = [
+
+        'provider',
+        'imap_host',
+        'imap_port',
+        'encryption',
+        'folder',
+        'email',
+        'login',
+        'password'
+
+    ];
+
+    if (!in_array($field, $allowed, true)) {
+
+        throw new InvalidArgumentException(
+
+            'Unknown profile field: ' . $field
+
+        );
+
+    }
+
+    $sql =
+
+        "UPDATE mai_profiles
+
+            SET {$field} = :value
+
+          WHERE user_id = :user_id
+
+            AND is_default = 1";
+
+    $stmt =
+
+        $this->pdo->prepare($sql);
+
+    return $stmt->execute([
+
+        'value'   => $value,
+
+        'user_id' => $userId
+
+    ]);
+
+}
     /**
      * ----------------------------------------------------------
      * Сделать профиль основным.

@@ -99,6 +99,18 @@ public function __construct(
     $this->cacheFile =
         dirname(__DIR__) .
         '/cache/emails.json';
+
+/*
+ error_log("EMAILREADER CONSTRUCTOR");
+
+$this->logger->info(
+    'imap',
+    'EmailReader constructor',
+    [
+        'userId' => $userId
+    ]
+);
+*/
 }
 
 private function loadProfile(): bool

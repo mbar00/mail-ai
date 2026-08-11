@@ -226,8 +226,8 @@ class PipelineClient
             curl_exec(
                 $curl
             );
-error_log("PIPELINE RAW RESPONSE:");
-error_log($response);
+//error_log("PIPELINE RAW RESPONSE:");
+//error_log((string)$response);
 $this->logger->info(
 
     'pipeline-client',

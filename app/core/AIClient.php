@@ -51,42 +51,55 @@ class AIClient extends Base
     /**
      * URL API.
      */
-    private string $url;
-
+    
+private string $url = '';
     /**
      * API Key.
      */
-    private string $apiKey;
-
+    
+private string $apiKey = '';
     /**
      * Модель.
      */
-    private string $model;
-
+    
+private string $model = '';
     /**
      * Таймаут CURL.
      */
-    private int $timeout;
+private int $timeout = 60;
 
     /**
      * Temperature.
      */
-    private float $temperature;
+private float $temperature = 0.3;
 
     /**
      * Максимум токенов.
      */
-    private int $maxTokens;
+private int $maxTokens = 4096;
+
+/**
+ * Максимум выходных токенов для Responses API.
+ */
+private int $maxOutputTokens = 4096;
 
     /**
      * Количество повторных попыток.
      */
-    private int $maxRetries;
-
+    
+private int $maxRetries = 3;
     /**
      * Задержка между попытками.
      */
-    private int $retryDelay;
+private int $retryDelay = 2;
+
+ private SettingsRepository $settingsRepository;
+
+private array $providerSettings = [];
+
+private string $provider = '';
+
+private ?string $project = null;
 
     /**
      * ----------------------------------------------------------
@@ -95,33 +108,15 @@ class AIClient extends Base
      */
     public function __construct(array $config)
     {
-		parent::__construct($config);
+require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/SettingsRepository.php';
 
-    $ai = $this->config['ai'];
+$db = new Database($config);
 
-    $this->url =
-        $ai['url'];
+$this->settingsRepository =
+    new SettingsRepository($db);
 
-    $this->apiKey =
-        $ai['api_key'];
-
-    $this->model =
-        $ai['model'];
-
-    $this->maxTokens =
-        (int)($ai['max_tokens'] ?? 4096);
-
-    $this->timeout =
-        (int)($ai['timeout'] ?? 60);
-
-    $this->temperature =
-        (float)($ai['temperature'] ?? 0.3);
-
-    $this->maxRetries =
-        (int)($ai['max_retries'] ?? 3);
-
-    $this->retryDelay =
-        (int)($ai['retry_delay'] ?? 2);
+$this->loadProvider();
     }
 
     /**
@@ -145,7 +140,117 @@ class AIClient extends Base
         );
 
     }
+private function loadProvider(): void
+{
 
+    /*
+     * ----------------------------------------------------------
+     * Определяем активного AI-провайдера.
+     * ----------------------------------------------------------
+     */
+
+    $provider = $this->settingsRepository->get(
+        'ai_provider'
+    );
+
+    if (
+        $provider === null
+        ||
+        trim($provider) === ''
+    ) {
+
+        throw new RuntimeException(
+            'AI provider is not configured.'
+        );
+
+    }
+
+    /*
+     * ----------------------------------------------------------
+     * Загружаем настройки выбранного провайдера.
+     * ----------------------------------------------------------
+     */
+
+    $this->providerSettings =
+        $this->settingsRepository->getJson(
+            'ai_' . strtolower($provider)
+        );
+
+    if (
+        $this->providerSettings === null
+    ) {
+
+        throw new RuntimeException(
+            'AI provider settings not found.'
+        );
+
+    }
+
+    /*
+     * ----------------------------------------------------------
+     * Для удобства.
+     * ----------------------------------------------------------
+     */
+
+    $settings = $this->providerSettings;
+
+    /*
+     * ----------------------------------------------------------
+     * Основные параметры.
+     * ----------------------------------------------------------
+     */
+
+    $this->provider =
+        strtolower(
+            (string)$settings['provider']
+        );
+
+    $this->url =
+        (string)$settings['url'];
+
+    $this->apiKey =
+        (string)$settings['api_key'];
+
+    $this->model =
+        (string)$settings['model'];
+
+    /*
+     * ----------------------------------------------------------
+     * Дополнительные параметры.
+     * ----------------------------------------------------------
+     */
+
+    $this->temperature =
+        (float)($settings['temperature'] ?? 0.3);
+
+    $this->maxTokens =
+        (int)($settings['max_tokens'] ?? 4096);
+$this->maxOutputTokens =
+    (int)($settings['max_output_tokens'] ?? 4096);        
+
+    $this->timeout =
+        (int)($settings['timeout'] ?? 60);
+
+    $this->maxRetries =
+        (int)($settings['max_retries'] ?? 3);
+
+    $this->retryDelay =
+        (int)($settings['retry_delay'] ?? 2);
+
+    /*
+     * ----------------------------------------------------------
+     * Не все провайдеры используют project.
+     * ----------------------------------------------------------
+     */
+
+    $this->project =
+        $settings['project'] ?? null;
+
+ // error_log((string)$this->url);
+
+
+
+}
     /**
      * ----------------------------------------------------------
      * Отправить обычный prompt.
@@ -157,7 +262,13 @@ public function ask(
     string $prompt
 ): string
 {
-
+/*    
+    error_log('========== AI ASK ==========');
+    error_log('PROVIDER: ' . ($this->provider ?? 'NULL'));
+    error_log('URL: ' . ($this->url ?? 'NULL'));
+    error_log('MODEL: ' . ($this->model ?? 'NULL'));
+    error_log('PROMPT LENGTH: ' . strlen($prompt));
+*/
     $response = $this->call([
         [
             'role'    => 'user',
@@ -165,22 +276,21 @@ public function ask(
         ]
     ]);
 
+//    error_log('AI CALL RESULT: ' . print_r($response, true));
+
     if (
         !isset($response['success']) ||
         !$response['success']
     ) {
 
         throw new RuntimeException(
-
             $response['error']
             ?? 'AI request failed.'
-
         );
 
     }
 
     return $response['content'];
-
 }
 
     /**
@@ -201,29 +311,35 @@ public function ask(
      * ]
      * ----------------------------------------------------------
      */
-    public function call(
-        array $messages
-    ): array {
+public function call(
+    array $messages
+): array {
 
-	$payload = [
+    if ($this->provider === 'yandex') {
 
-		'model' => $this->model,
+        $payload = [
+            'model' => $this->model,
+            'temperature' => $this->temperature,
+            'instructions' => '',
+            'input' => $messages[0]['content'] ?? '',
+            'max_output_tokens' => $this->maxOutputTokens,
+            'store' => false
+        ];
 
-		'messages' => $messages,
+    } else {
 
-		'temperature' => $this->temperature,
-
-		'max_tokens' => $this->maxTokens,
-
-		'stream' => false
-
-	];
-
-        return $this->executeRequest(
-            $payload
-        );
+        $payload = [
+            'model'       => $this->model,
+            'messages'    => $messages,
+            'temperature' => $this->temperature,
+            'max_tokens'  => $this->maxTokens,
+            'stream'      => false
+        ];
 
     }
+
+    return $this->executeRequest($payload);
+}
 
     /**
      * ----------------------------------------------------------
@@ -338,7 +454,12 @@ public function ask(
                 $curl,
                 CURLINFO_HTTP_CODE
             );
-
+/*
+error_log('========== AI RAW RESPONSE ==========');
+error_log('PROVIDER: ' . $this->provider);
+error_log('HTTP CODE: ' . $httpCode);
+error_log($response);
+*/
             curl_close(
                 $curl
             );
@@ -437,51 +558,60 @@ public function ask(
         );
 
     }
-    /**
-     * ----------------------------------------------------------
-     * Разобрать ответ OpenAI-compatible API.
-     * ----------------------------------------------------------
-     *
-     * Возвращает:
-     *
-     * [
-     *     'success' => true,
-     *     'content' => '...',
-     *     'reasoning' => '...',
-     *     'finish_reason' => 'stop',
-     *     'usage' => [...]
-     * ]
-     * ----------------------------------------------------------
+/**
+ * ----------------------------------------------------------
+ * Разобрать ответ API.
+ * ----------------------------------------------------------
+ *
+ * Поддерживает:
+ *
+ * • OpenAI-compatible Chat Completions
+ * • Yandex Responses API
+ * ----------------------------------------------------------
+ */
+private function parseResponse(
+    string $response
+): array {
+
+    try {
+
+        $json = json_decode(
+            $response,
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+    } catch (JsonException $e) {
+
+        return $this->error(
+            'INVALID_JSON',
+            $e->getMessage()
+        );
+
+    }
+
+    /*
+     * ------------------------------------------------------
+     * Yandex Responses API.
+     * ------------------------------------------------------
      */
-    private function parseResponse(
-        string $response
-    ): array {
 
-        try {
+    if ($this->provider === 'yandex') {
 
-            $json = json_decode(
-                $response,
-                true,
-                512,
-                JSON_THROW_ON_ERROR
-            );
-
-        } catch (JsonException $e) {
-
-            return $this->error(
-                'INVALID_JSON',
-                $e->getMessage()
-            );
-
-        }
+        /*
+         * Проверяем наличие output.
+         */
 
         if (
-            !isset($json['choices'][0])
+            !isset($json['output'])
+            ||
+            !is_array($json['output'])
         ) {
 
             return $this->error(
                 'INVALID_RESPONSE',
-                'Missing choices[]',
+                'Missing output[]',
                 [
                     'response' => $json
                 ]
@@ -489,49 +619,67 @@ public function ask(
 
         }
 
-        $choice = $json['choices'][0];
-
-        $message = $choice['message'] ?? [];
+        $content = '';
 
         /*
-         * Основной ответ модели.
+         * Ищем первый output_text.
+         *
+         * Не привязываемся жёстко к [0],
+         * чтобы парсер был устойчивее.
          */
 
-        $content = trim(
-            (string)($message['content'] ?? '')
-        );
-
-        /*
-         * Некоторые модели (GLM, Qwen и др.)
-         * могут возвращать reasoning_content.
-         */
-
-        $reasoning = trim(
-            (string)($message['reasoning_content'] ?? '')
-        );
-
-        /*
-         * Если обычный ответ пустой,
-         * используем reasoning.
-         */
-
-        if (
-            $content === '' &&
-            $reasoning !== ''
+        foreach (
+            $json['output']
+            as $output
         ) {
-            $content = $reasoning;
+
+            if (
+                !isset($output['content'])
+                ||
+                !is_array($output['content'])
+            ) {
+
+                continue;
+
+            }
+
+            foreach (
+                $output['content']
+                as $item
+            ) {
+
+                if (
+                    ($item['type'] ?? '')
+                    === 'output_text'
+                    &&
+                    isset($item['text'])
+                ) {
+
+                    $content .=
+                        (string)$item['text'];
+
+                }
+
+            }
+
         }
 
+        $content = trim(
+            $content
+        );
+
         /*
-         * Проверяем, что модель действительно
-         * вернула текст.
+         * --------------------------------------------------
+         * Проверяем, что Yandex действительно
+         * вернул текст.
+         * --------------------------------------------------
          */
 
         if ($content === '') {
 
             return $this->error(
                 'EMPTY_RESPONSE',
-                'AI returned empty response',
+                'Yandex returned empty response',
                 [
                     'response' => $json
                 ]
@@ -539,55 +687,141 @@ public function ask(
 
         }
 
+        /*
+         * --------------------------------------------------
+         * Статистика.
+         * --------------------------------------------------
+         */
 
-/*
- * Статистика использования модели.
- */
+        $usage =
+            $json['usage'] ?? [];
 
-$usage = $json['usage'] ?? [];
+        return [
 
-if (!empty($usage)) {
-/*
-    Logger::info(
+            'success' => true,
 
-        'AI usage',
+            'content' => $content,
 
-        [
+            'reasoning' => '',
 
-            'model' => $this->model,
+            'finish_reason' =>
+                $json['status'] ?? 'completed',
 
-            'prompt_tokens' =>
-                $usage['prompt_tokens'] ?? 0,
+            'usage' => $usage
 
-            'completion_tokens' =>
-                $usage['completion_tokens'] ?? 0,
-
-            'total_tokens' =>
-                $usage['total_tokens'] ?? 0
-
-        ]
-
-    );
-*/
-}
-
-
-return [
-
-    'success' => true,
-
-    'content' => $content,
-
-    'reasoning' => $reasoning,
-
-    'finish_reason' =>
-        $choice['finish_reason'] ?? '',
-
-    'usage' => $usage
-
-];
+        ];
 
     }
+
+    /*
+     * ------------------------------------------------------
+     * OpenAI-compatible API.
+     *
+     * GLM, Qwen и т.п.
+     * ------------------------------------------------------
+     */
+
+    if (
+        !isset($json['choices'][0])
+    ) {
+
+        return $this->error(
+            'INVALID_RESPONSE',
+            'Missing choices[]',
+            [
+                'response' => $json
+            ]
+        );
+
+    }
+
+    $choice =
+        $json['choices'][0];
+
+    $message =
+        $choice['message'] ?? [];
+
+    /*
+     * Основной ответ модели.
+     */
+
+    $content =
+        trim(
+            (string)(
+                $message['content']
+                ?? ''
+            )
+        );
+
+    /*
+     * Некоторые модели возвращают
+     * reasoning_content.
+     */
+
+    $reasoning =
+        trim(
+            (string)(
+                $message['reasoning_content']
+                ?? ''
+            )
+        );
+
+    /*
+     * Если обычный ответ пустой,
+     * используем reasoning.
+     */
+
+    if (
+        $content === ''
+        &&
+        $reasoning !== ''
+    ) {
+
+        $content =
+            $reasoning;
+
+    }
+
+    /*
+     * Проверяем ответ.
+     */
+
+    if ($content === '') {
+
+        return $this->error(
+            'EMPTY_RESPONSE',
+            'AI returned empty response',
+            [
+                'response' => $json
+            ]
+        );
+
+    }
+
+    /*
+     * Статистика.
+     */
+
+    $usage =
+        $json['usage'] ?? [];
+
+    return [
+
+        'success' => true,
+
+        'content' => $content,
+
+        'reasoning' => $reasoning,
+
+        'finish_reason' =>
+            $choice['finish_reason']
+            ?? '',
+
+        'usage' => $usage
+
+    ];
+
+}
 
     /**
      * ----------------------------------------------------------

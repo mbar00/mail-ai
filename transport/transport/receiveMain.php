@@ -63,7 +63,13 @@ function respond(
  */
 
 $json = file_get_contents('php://input');
-
+file_put_contents(
+    PROJECT_ROOT . '/logs/raw_updates.log',
+    date('Y-m-d H:i:s') . PHP_EOL .
+    file_get_contents('php://input') .
+    PHP_EOL . PHP_EOL,
+    FILE_APPEND
+);
 if (
 
     $json === false ||

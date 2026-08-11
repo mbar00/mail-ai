@@ -215,14 +215,22 @@ if ($user === null) {
 
 }
 $profile = $profileRepository->findByUserId($user['id']);
-error_log("profile: " . $profile);
-if ($profile === null) {
-error_log("profile2: " . 'before');
+//error_log("profile: " . $profile);
+if (
+
+    empty($profile['email'])
+    ||
+    empty($profile['login'])
+    ||
+    empty($profile['imap_host'])
+
+) {
+
     respond(
 
         true,
 
-        'NO_PROFILE',
+        'PROFILE_NOT_CONFIGURED',
 
         [
 
@@ -236,17 +244,19 @@ error_log("profile2: " . 'before');
 
                     'header' => [
 
-                        'from' => '',
+                        'from'    => '',
 
-                        'subject' => 'Профиль отсутствует'
+                        'subject' => 'Профиль не настроен'
 
                     ],
 
                     'summary' =>
 
-                        "У вас еще не создан почтовый профиль.\n\n"
+                        "⚠ Почтовый профиль ещё не настроен.\n\n"
 
-                        . "Для использования команды /mail сначала создайте профиль."
+                        . "Введите команду:\n"
+
+                        . "/setup"
 
                 ]
 
@@ -255,7 +265,7 @@ error_log("profile2: " . 'before');
         ]
 
     );
-error_log("profile2: " . 'after');
+
 }
 
 /*

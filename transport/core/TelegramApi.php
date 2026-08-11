@@ -1,7 +1,8 @@
 <?php
 
 declare(strict_types=1);
-
+error_reporting(E_ALL);
+ini_set('display_errors', 1);
 /**
  * ----------------------------------------------------------
  * TelegramApi
@@ -124,7 +125,102 @@ public function sendMessage(
     );
 
 }
+/**
+ * ----------------------------------------------------------
+ * Ответ на Callback Query.
+ * ----------------------------------------------------------
+ */
+public function answerCallbackQuery(
+    string $callbackId,
+    string $text = '',
+    bool $showAlert = false
+): bool
+{
 
+    $params = [
+
+        'callback_query_id' => $callbackId
+
+    ];
+
+    if ($text !== '') {
+
+        $params['text'] = $text;
+
+    }
+
+    if ($showAlert) {
+
+        $params['show_alert'] = true;
+
+    }
+
+    return $this->request(
+
+        'answerCallbackQuery',
+
+        $params
+
+    );
+
+}
+public function sendKeyboard(
+    int $chatId,
+    string $text,
+    array $keyboard
+): bool
+{
+
+    return $this->request(
+
+        'sendMessage',
+
+        [
+
+            'chat_id' => $chatId,
+
+            'text' => $text,
+
+            'reply_markup' => json_encode(
+
+                [
+
+                    'inline_keyboard' => $keyboard
+
+                ],
+
+                JSON_UNESCAPED_UNICODE
+
+            )
+
+        ]
+
+    );
+
+}	
+	
+public function deleteMessage(
+    int $chatId,
+    int $messageId
+): bool
+{
+
+    return $this->request(
+
+        'deleteMessage',
+
+        [
+
+            'chat_id'    => $chatId,
+
+            'message_id' => $messageId
+
+        ]
+
+    );
+
+}	
+	
     /**
      * ----------------------------------------------------------
      * Выполнить запрос к Telegram API.
@@ -137,7 +233,7 @@ public function sendMessage(
     {
 
         $curl = curl_init();
-
+//error_log(http_build_query($params));
         curl_setopt_array(
 
             $curl,
@@ -159,7 +255,9 @@ public function sendMessage(
                 CURLOPT_TIMEOUT =>
 
                     $this->timeout,
-
+						
+				
+				
                 CURLOPT_POSTFIELDS =>
 
                     http_build_query($params)
@@ -169,7 +267,7 @@ public function sendMessage(
         );
 
         $response = curl_exec($curl);
-
+//error_log("TG RESPONSE = " . $response);
         if ($response === false) {
 
             $this->logger->error(

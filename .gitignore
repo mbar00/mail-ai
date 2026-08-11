@@ -9,7 +9,7 @@
 
 app/config.php
 transport/config.php
-
+app/proj_struct.txt
 .env
 .env.*
 

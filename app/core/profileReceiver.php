@@ -17,186 +17,490 @@ $logger = new Logger($config);
 
 try {
 
+    /*
+     * ----------------------------------------------------------
+     * Получаем JSON
+     * ----------------------------------------------------------
+     */
+
     $raw = file_get_contents('php://input');
 
     if ($raw === false) {
-        throw new Exception('Unable to read input');
+
+        throw new Exception(
+            'Unable to read input'
+        );
+
     }
 
-    $request = json_decode($raw, true);
-$request = json_decode($raw, true);
-
-if (!is_array($request)) {
-    throw new Exception('Invalid JSON');
-}
-
-$action = $request['action'] ?? 'updateField';
-
-$telegramId = (int)($request['telegram_id'] ?? 0);
-
-if ($telegramId <= 0) {
-    throw new Exception('telegram_id is required');
-}
-
-$db = new Database($config);
-
-$users = new UserRepository($db);
-$profiles = new ProfileRepository($db);
-
-$user = $users->findByTelegramId($telegramId);
-
-if ($user === null) {
-    throw new Exception('User not found');
-}
-
-/*
- * ---------------- GET PROFILE ----------------
- */
-
-if ($action === 'getProfile') {
-
-    $profile = $profiles->getDefaultProfile(
-
-        (int)$user['id']
-
+    $request = json_decode(
+        $raw,
+        true
     );
 
-    echo json_encode(
+    if (!is_array($request)) {
 
-        [
+        throw new Exception(
+            'Invalid JSON'
+        );
 
-            'success' => true,
+    }
 
-            'profile' => $profile
 
-        ],
+    /*
+     * ----------------------------------------------------------
+     * Основные параметры запроса
+     * ----------------------------------------------------------
+     */
 
-        JSON_UNESCAPED_UNICODE
+    $action =
+        $request['action']
+        ?? 'updateField';
 
+
+    /*
+     * transport:
+     *
+     * telegram
+     * max
+     */
+
+    $transport = strtolower(
+        trim(
+            (string)(
+                $request['transport']
+                ?? 'telegram'
+            )
+        )
     );
 
-    exit;
 
-}
+    /*
+     * ID пользователя во внешнем транспорте.
+     *
+     * Новый формат:
+     *
+     *     external_user_id
+     *
+     * Для совместимости пока принимаем
+     * и старое имя telegram_id.
+     */
 
-/*
- * ---------------- UPDATE FIELD ----------------
- */
-
-
-if ($action === 'testConnection') {
-
-    $profile = $profiles->getDefaultProfile(
-
-        (int)$user['id']
-
+    $externalUserId = trim(
+        (string)(
+            $request['external_user_id']
+            ?? $request['telegram_id']
+            ?? ''
+        )
     );
 
-    if ($profile === null) {
 
-        echo json_encode([
+    if ($externalUserId === '') {
 
-            'success' => false,
-            'message' => 'Профиль не найден'
+        throw new Exception(
+            'external_user_id is required'
+        );
 
-        ], JSON_UNESCAPED_UNICODE);
+    }
+
+
+    /*
+     * ----------------------------------------------------------
+     * Проверка общего секрета между транспортом и Core.
+     * ----------------------------------------------------------
+     *
+     * Без этой проверки любой, кто знает адрес endpoint,
+     * может читать и менять чужие почтовые профили.
+     * ----------------------------------------------------------
+     */
+
+    $expectedToken = (string)(
+        $config['transport']['token']
+        ?? ''
+    );
+
+    $providedToken = (string)(
+        $request['token']
+        ?? ''
+    );
+
+    if (
+        $expectedToken === ''
+        ||
+        $providedToken === ''
+        ||
+        !hash_equals(
+            $expectedToken,
+            $providedToken
+        )
+    ) {
+
+        $logger->warning(
+            'profile',
+            'Profile request rejected: invalid transport token'
+        );
+
+        http_response_code(403);
+
+        echo json_encode(
+            [
+                'success' => false,
+                'message' => 'Invalid token'
+            ],
+            JSON_UNESCAPED_UNICODE
+        );
 
         exit;
 
     }
 
-    $mailbox = sprintf(
 
-        '{%s:%d/imap/%s}%s',
+    /*
+     * ----------------------------------------------------------
+     * Подключение к БД
+     * ----------------------------------------------------------
+     */
 
-        $profile['imap_host'],
-        $profile['imap_port'],
-        $profile['encryption'],
-        $profile['folder']
-
+    $db = new Database(
+        $config
     );
 
-    $imap = @imap_open(
-
-        $mailbox,
-        $profile['login'],
-        $profile['password']
-
+    $users = new UserRepository(
+        $db
     );
 
-    if ($imap === false) {
+    $profiles = new ProfileRepository(
+        $db
+    );
 
-        echo json_encode([
 
-            'success' => false,
-            'message' => imap_last_error()
+    /*
+     * ----------------------------------------------------------
+     * Ищем пользователя по идентичности.
+     *
+     * Например:
+     *
+     *     telegram:123456789
+     *
+     * или
+     *
+     *     max:5194386
+     *
+     * ----------------------------------------------------------
+     */
 
-        ], JSON_UNESCAPED_UNICODE);
+    $user = $users->findByIdentity(
+        $transport,
+        $externalUserId
+    );
 
-        exit;
+
+    if ($user === null) {
+
+        throw new Exception(
+            'User not found: '
+            . $transport
+            . ':'
+            . $externalUserId
+        );
 
     }
 
-    imap_close($imap);
-
-    echo json_encode([
-
-        'success' => true,
-        'message' => 'Подключение успешно'
-
-    ], JSON_UNESCAPED_UNICODE);
-
-    exit;
-
-}
-$field = trim((string)($request['field'] ?? ''));
-$value = (string)($request['value'] ?? '');
-
-if ($field === '') {
-    throw new Exception('field is required');
-}
-$profiles->updateField(
-
-    (int)$user['id'],
-
-    $field,
-
-    $value
-
-);
 
     $logger->info(
-
         'profile',
-
-        'Profile updated',
-
+        'Profile user resolved',
         [
+            'transport' =>
+                $transport,
 
-            'telegram_id' => $telegramId,
+            'external_user_id' =>
+                $externalUserId,
 
-            'field'       => $field,
-
-            'value'       => $value
-
+            'user_id' =>
+                (int)$user['id']
         ]
-
     );
 
-    echo json_encode(
 
-        [
+    /*
+     * ----------------------------------------------------------
+     * GET PROFILE
+     * ----------------------------------------------------------
+     */
 
-            'success' => true
+    if ($action === 'getProfile') {
 
-        ],
+        $profile =
+            $profiles->getDefaultProfile(
+                (int)$user['id']
+            );
 
-        JSON_UNESCAPED_UNICODE
+
+        echo json_encode(
+
+            [
+
+                'success' => true,
+
+                'profile' => $profile
+
+            ],
+
+            JSON_UNESCAPED_UNICODE
+
+        );
+
+        exit;
+
+    }
+
+
+    /*
+     * ----------------------------------------------------------
+     * TEST CONNECTION
+     * ----------------------------------------------------------
+     */
+
+    if ($action === 'testConnection') {
+
+        $profile =
+            $profiles->getDefaultProfile(
+                (int)$user['id']
+            );
+
+
+        if ($profile === null) {
+
+            echo json_encode(
+
+                [
+
+                    'success' => false,
+
+                    'message' =>
+                        'Профиль не найден'
+
+                ],
+
+                JSON_UNESCAPED_UNICODE
+
+            );
+
+            exit;
+
+        }
+
+
+        /*
+         * Формируем IMAP mailbox.
+         */
+
+        $mailbox = sprintf(
+
+            '{%s:%d/imap/%s}%s',
+
+            $profile['imap_host'],
+
+            $profile['imap_port'],
+
+            $profile['encryption'],
+
+            $profile['folder']
+
+        );
+
+
+        $imap = @imap_open(
+
+            $mailbox,
+
+            $profile['login'],
+
+            $profile['password']
+
+        );
+
+
+        if ($imap === false) {
+
+            echo json_encode(
+
+                [
+
+                    'success' => false,
+
+                    'message' =>
+                        imap_last_error()
+
+                ],
+
+                JSON_UNESCAPED_UNICODE
+
+            );
+
+            exit;
+
+        }
+
+
+        imap_close(
+            $imap
+        );
+
+
+        echo json_encode(
+
+            [
+
+                'success' => true,
+
+                'message' =>
+                    'Подключение успешно'
+
+            ],
+
+            JSON_UNESCAPED_UNICODE
+
+        );
+
+        exit;
+
+    }
+
+
+    /*
+     * ----------------------------------------------------------
+     * UPDATE FIELD
+     * ----------------------------------------------------------
+     */
+
+    if ($action === 'updateField') {
+
+        $field =
+            trim(
+                (string)(
+                    $request['field']
+                    ?? ''
+                )
+            );
+
+
+        $value =
+            (string)(
+                $request['value']
+                ?? ''
+            );
+
+
+        if ($field === '') {
+
+            throw new Exception(
+                'field is required'
+            );
+
+        }
+
+
+        /*
+         * Значение поля в журнал не пишется:
+         * для поля password это пароль почтового ящика.
+         */
+
+        $logger->info(
+            'profile',
+            'Profile field update requested',
+            [
+                'transport' =>
+                    $transport,
+
+                'external_user_id' =>
+                    $externalUserId,
+
+                'field' =>
+                    $field
+            ]
+        );
+
+
+        /*
+         * Обновляем профиль.
+         */
+
+        $profiles->updateField(
+
+            (int)$user['id'],
+
+            $field,
+
+            $value
+
+        );
+
+
+        $logger->info(
+
+            'profile',
+
+            'Profile updated',
+
+            [
+
+                'transport' =>
+                    $transport,
+
+                'external_user_id' =>
+                    $externalUserId,
+
+                'user_id' =>
+                    (int)$user['id'],
+
+                'field' =>
+                    $field
+
+            ]
+
+        );
+
+
+        echo json_encode(
+
+            [
+
+                'success' => true
+
+            ],
+
+            JSON_UNESCAPED_UNICODE
+
+        );
+
+        exit;
+
+    }
+
+
+    /*
+     * ----------------------------------------------------------
+     * Неизвестное действие
+     * ----------------------------------------------------------
+     */
+
+    throw new Exception(
+
+        'Unknown action: '
+        . $action
 
     );
 
 }
 catch (Throwable $e) {
+
+    /*
+     * ----------------------------------------------------------
+     * Ошибка
+     * ----------------------------------------------------------
+     */
 
     $logger->error(
 
@@ -206,11 +510,13 @@ catch (Throwable $e) {
 
         [
 
-            'message' => $e->getMessage()
+            'message' =>
+                $e->getMessage()
 
         ]
 
     );
+
 
     echo json_encode(
 
@@ -218,7 +524,8 @@ catch (Throwable $e) {
 
             'success' => false,
 
-            'message' => $e->getMessage()
+            'message' =>
+                $e->getMessage()
 
         ],
 

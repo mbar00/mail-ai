@@ -7,32 +7,37 @@ declare(strict_types=1);
  * RegistrationState
  * ----------------------------------------------------------
  *
- * Хранит состояние регистрации Telegram-пользователей.
+ * Общее состояние регистрации пользователей
+ * для всех транспортов:
  *
- * Используется только TelegramDispatcher.
+ *   telegram
+ *   max
+ *   и т.д.
  *
- * Формат:
+ * Ключ:
  *
- * {
- *     "123456789": true,
- *     "987654321": true
- * }
+ *   transport:external_user_id
+ *
+ * Возможные состояния:
+ *
+ *   password
+ *   waiting_delete
  *
  * ----------------------------------------------------------
  */
 
 class RegistrationState
 {
-
     /**
      * Файл состояния.
      */
     private string $file;
 
     /**
-     * Список пользователей.
+     * Состояние регистрации.
      */
     private array $state = [];
+
 
     /**
      * ----------------------------------------------------------
@@ -41,215 +46,449 @@ class RegistrationState
      */
     public function __construct(
         string $file
-    )
-    {
-
+    ) {
         $this->file = $file;
 
-        if (
-
-            is_file($file)
-
-        ) {
-
-            $json = file_get_contents($file);
-
-            $this->state =
-
-                json_decode(
-
-                    $json,
-
-                    true
-
-                ) ?: [];
-
-        }
+        $this->load();
 
     }
 
+
     /**
      * ----------------------------------------------------------
-     * Сохранить.
+     * Загрузить состояние.
+     * ----------------------------------------------------------
+     */
+    private function load(): void
+    {
+        if (!is_file($this->file)) {
+            $this->state = [];
+            return;
+        }
+
+        $json = file_get_contents($this->file);
+
+        if ($json === false || trim($json) === '') {
+            $this->state = [];
+            return;
+        }
+
+        $state = json_decode(
+            $json,
+            true
+        );
+
+        $this->state =
+            is_array($state)
+                ? $state
+                : [];
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Сохранить состояние.
      * ----------------------------------------------------------
      */
     private function save(): void
     {
+        $directory = dirname($this->file);
 
-        file_put_contents(
+        if (!is_dir($directory)) {
 
-            $this->file,
+            if (!mkdir(
+                $directory,
+                0775,
+                true
+            ) && !is_dir($directory)) {
 
-            json_encode(
+                throw new RuntimeException(
+                    'Unable to create registration state directory: '
+                    . $directory
+                );
+            }
+        }
 
-                $this->state,
-
-                JSON_PRETTY_PRINT
-                |
-                JSON_UNESCAPED_UNICODE
-
-            )
-
+        $json = json_encode(
+            $this->state,
+            JSON_PRETTY_PRINT |
+            JSON_UNESCAPED_UNICODE |
+            JSON_UNESCAPED_SLASHES |
+            JSON_THROW_ON_ERROR
         );
 
+        if (
+            file_put_contents(
+                $this->file,
+                $json,
+                LOCK_EX
+            ) === false
+        ) {
+            throw new RuntimeException(
+                'Unable to save registration state: '
+                . $this->file
+            );
+        }
     }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Получить ключ состояния.
+     * ----------------------------------------------------------
+     */
+    private function key(
+        string $transport,
+        string $externalUserId
+    ): string {
+        return
+            strtolower(trim($transport))
+            . ':'
+            . trim($externalUserId);
+    }
+
 
     /**
      * ----------------------------------------------------------
      * Начать регистрацию.
      * ----------------------------------------------------------
+     *
+     * Состояние:
+     *
+     *   password
+     *
+     * ----------------------------------------------------------
      */
     public function begin(
-        int $telegramId
-    ): void
-    {
-file_put_contents(
-    '/tmp/begin.txt',
-    print_r($this->state, true)
-);
-$this->state[(string)$telegramId]=[
+        string $transport,
+        string $externalUserId
+    ): void {
 
-    'step'=>'password',
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
 
-    'attempts'=>0
+        $this->state[$key] = [
+            'step'     => 'password',
+            'attempts' => 0
+        ];
 
-];
+        $this->save();
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Ожидается ввод регистрационного пароля?
+     * ----------------------------------------------------------
+     */
+    public function waiting(
+        string $transport,
+        string $externalUserId
+    ): bool {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return
+            isset($this->state[$key])
+            &&
+            ($this->state[$key]['step'] ?? '')
+                === 'password';
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Перевести пользователя в waiting_delete.
+     * ----------------------------------------------------------
+     *
+     * Одновременно сохраняем ID сообщения
+     * с регистрационным паролем.
+     *
+     * ----------------------------------------------------------
+     */
+    public function waitingForDelete(
+        string $transport,
+        string $externalUserId,
+        string $messageId
+    ): void {
+
+        $messageId = trim($messageId);
+
+        if ($messageId === '') {
+            throw new InvalidArgumentException(
+                'Registration password message ID is empty.'
+            );
+        }
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        /*
+         * Не перезаписываем всё состояние.
+         *
+         * Это важно:
+         * сохраняем существующие данные, например attempts.
+         */
+        $this->state[$key] = [
+            'step'       => 'waiting_delete',
+            'message_id' => $messageId
+        ];
 
         $this->save();
 
     }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Ожидается удаление сообщения?
+     * ----------------------------------------------------------
+     */
+    public function isWaitingForDelete(
+        string $transport,
+        string $externalUserId
+    ): bool {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return
+            isset($this->state[$key])
+            &&
+            ($this->state[$key]['step'] ?? '')
+                === 'waiting_delete';
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Получить ID сообщения с регистрационным паролем.
+     * ----------------------------------------------------------
+     */
+    public function getDeleteMessageId(
+        string $transport,
+        string $externalUserId
+    ): ?string {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        if (
+            !isset($this->state[$key])
+            ||
+            ($this->state[$key]['step'] ?? '')
+                !== 'waiting_delete'
+        ) {
+            return null;
+        }
+
+        $messageId =
+            $this->state[$key]['message_id']
+            ?? null;
+
+        if (
+            $messageId === null
+            ||
+            trim((string)$messageId) === ''
+        ) {
+            return null;
+        }
+
+        return trim((string)$messageId);
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Получить состояние.
+     * ----------------------------------------------------------
+     */
+    public function get(
+        string $transport,
+        string $externalUserId
+    ): ?array {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return
+            $this->state[$key]
+            ?? null;
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Увеличить счётчик напоминаний об удалении сообщения.
+     * ----------------------------------------------------------
+     *
+     * Счётчик нужен, чтобы не блокировать пользователя
+     * навсегда, если сообщение удалить невозможно.
+     *
+     * ----------------------------------------------------------
+     */
+    public function increaseDeleteReminders(
+        string $transport,
+        string $externalUserId
+    ): int {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        $current = (int)(
+            $this->state[$key]['delete_reminders']
+            ?? 0
+        );
+
+        $current++;
+
+        $this->state[$key]['delete_reminders'] =
+            $current;
+
+        $this->save();
+
+        return $current;
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Получить количество попыток.
+     * ----------------------------------------------------------
+     */
+    public function getAttempts(
+        string $transport,
+        string $externalUserId
+    ): int {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return (int)(
+            $this->state[$key]['attempts']
+            ?? 0
+        );
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Увеличить количество попыток.
+     * ----------------------------------------------------------
+     */
+    public function increaseAttempts(
+        string $transport,
+        string $externalUserId
+    ): int {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        if (!isset($this->state[$key])) {
+            return 0;
+        }
+
+        $this->state[$key]['attempts'] =
+            (int)(
+                $this->state[$key]['attempts']
+                ?? 0
+            ) + 1;
+
+        $this->save();
+
+        return
+            $this->state[$key]['attempts'];
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Сбросить количество попыток.
+     * ----------------------------------------------------------
+     */
+    public function resetAttempts(
+        string $transport,
+        string $externalUserId
+    ): void {
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        if (!isset($this->state[$key])) {
+            return;
+        }
+
+        $this->state[$key]['attempts'] = 0;
+
+        $this->save();
+    }
+
 
     /**
      * ----------------------------------------------------------
      * Завершить регистрацию.
      * ----------------------------------------------------------
+     *
+     * Полностью удаляет состояние.
+     *
+     * Вызывается ТОЛЬКО после того,
+     * как пользователь удалил сообщение с паролем.
+     *
+     * ----------------------------------------------------------
      */
     public function finish(
-        int $telegramId
-    ): void
-    {
+        string $transport,
+        string $externalUserId
+    ): void {
 
-        unset(
-
-            $this->state[(string)$telegramId]
-
+        $this->clear(
+            $transport,
+            $externalUserId
         );
-
-        $this->save();
-
     }
+
 
     /**
      * ----------------------------------------------------------
-     * Ожидается пароль?
+     * Очистить состояние.
      * ----------------------------------------------------------
      */
-    public function waiting(
-        int $telegramId
-    ): bool
-    {
-		file_put_contents(
-    '/tmp/waiting.txt',
-    print_r($this->state, true)
-);
+    public function clear(
+        string $transport,
+        string $externalUserId
+    ): void {
 
-        return
-
-            isset(
-
-                $this->state[(string)$telegramId]
-
-            );
-
-    }
-public function clear(
-    int $telegramId
-): void
-{
-
-    unset(
-
-        $this->state[(string)$telegramId]
-
-    );
-
-    $this->save();
-
-}
-	
-public function getAttempts(
-    int $telegramId
-): int
-{
-
-    return
-
-        (int)(
-
-            $this->state[(string)$telegramId]['attempts']
-
-            ??
-
-            0
-
+        $key = $this->key(
+            $transport,
+            $externalUserId
         );
 
-}	
-
-public function increaseAttempts(
-    int $telegramId
-): int
-{
-file_put_contents(
-    '/tmp/attempts.txt',
-    print_r($this->state, true)
-);
-    if (
-
-        !isset(
-
-            $this->state[(string)$telegramId]
-
-        )
-
-    ) {
-
-        return 0;
-
-    }
-
-    $this->state[(string)$telegramId]['attempts']++;
-
-    $this->save();
-
-    return
-
-        $this->state[(string)$telegramId]['attempts'];
-
-}	
-
-public function resetAttempts(
-    int $telegramId
-): void
-{
-
-    if (
-
-        isset(
-
-            $this->state[(string)$telegramId]
-
-        )
-
-    ) {
-
-        $this->state[(string)$telegramId]['attempts']=0;
+        unset(
+            $this->state[$key]
+        );
 
         $this->save();
 
     }
-
-}	
-	
-	
 }

@@ -58,117 +58,93 @@ class AuthenticationClient
 
     }
 
-    /**
-     * ----------------------------------------------------------
-     * Проверка пользователя.
-     * ----------------------------------------------------------
-     */
-    public function check(
+/**
+ * ----------------------------------------------------------
+ * Проверка пользователя.
+ * ----------------------------------------------------------
+ */
+public function check(
+    string $transport,
+    string $externalUserId,
+    ?string $username = null,
+    ?string $firstName = null,
+    ?string $lastName = null
+): array
+{
+    $payload = [
 
-        int $telegramId,
+        'action' => 'check',
 
-        ?string $telegramUsername,
+        'token' => $this->token,
 
-        ?string $firstName,
+        'transport' => $transport,
 
-        ?string $lastName
+        'external_user_id' => $externalUserId,
 
-    ): array
-    {
+        'username' => $username,
 
-$payload = [
+        'first_name' => $firstName,
 
-    'action' => 'check',
+        'last_name' => $lastName
 
-    'token' =>
+    ];
 
-        $this->token,
+    return $this->request($payload);
+}
 
-    'telegram_id' =>
 
-        $telegramId,
 
-    'telegram_username' =>
-
-        $telegramUsername,
-
-    'first_name' =>
-
-        $firstName,
-
-    'last_name' =>
-
-        $lastName
-
-];
-
-        return
-
-            $this->request(
-
-                $payload
-
-            );
-
-    }
 /**
  * ----------------------------------------------------------
  * Регистрация пользователя.
  * ----------------------------------------------------------
+ *
+ * Универсальная схема:
+ *
+ * transport       — telegram / max
+ * externalUserId  — идентификатор пользователя
+ *
+ * ----------------------------------------------------------
  */
 public function register(
-
-    int $telegramId,
-
-    ?string $telegramUsername,
-
+    string $transport,
+    string $externalUserId,
+    ?string $username,
     ?string $firstName,
-
     ?string $lastName,
-
     string $password
-
-): array
-{
+): array {
 
     $payload = [
 
         'action' => 'register',
 
         'token' =>
-
             $this->token,
 
-        'telegram_id' =>
+        'transport' =>
+            $transport,
 
-            $telegramId,
+        'external_user_id' =>
+            $externalUserId,
 
-        'telegram_username' =>
-
-            $telegramUsername,
+        'username' =>
+            $username,
 
         'first_name' =>
-
             $firstName,
 
         'last_name' =>
-
             $lastName,
 
         'password' =>
-
             $password
 
     ];
 
-    return
-
-        $this->request(
-
-            $payload
-
-        );
-
+    return $this->request(
+        $payload
+    );
 }
     /**
      * ----------------------------------------------------------

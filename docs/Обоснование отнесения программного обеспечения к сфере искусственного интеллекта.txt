@@ -1,0 +1,22 @@
+Одним из блоков программного комплекса является обработка информации из почты средствами ИИ (AI analysis)
+Пользователь
+    │
+    ▼
+Транспорт
+(Telegram / MAX / другие интерфейсы)
+    │
+    │ HTTPS / API
+    ▼
+MailPilot Core
+    │
+    ├── Authentication
+    ├── Profile management
+    ├── Pipeline
+    ├── Mail processing
+    ├── AI analysis
+    ├── Logging
+    ├── Health Check
+    └── Tests
+    │
+    ▼
+IMAP / AI Provider / Storage

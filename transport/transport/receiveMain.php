@@ -3,9 +3,25 @@
 declare(strict_types=1);
 
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
 
 header('Content-Type: application/json; charset=UTF-8');
+
+/*
+ * ----------------------------------------------------------
+ * Корень проекта
+ * ----------------------------------------------------------
+ */
+
+if (!defined('PROJECT_ROOT')) {
+
+    define(
+        'PROJECT_ROOT',
+        dirname(__DIR__)
+    );
+
+}
 
 /*
  * ----------------------------------------------------------
@@ -63,13 +79,12 @@ function respond(
  */
 
 $json = file_get_contents('php://input');
-file_put_contents(
-    PROJECT_ROOT . '/logs/raw_updates.log',
-    date('Y-m-d H:i:s') . PHP_EOL .
-    file_get_contents('php://input') .
-    PHP_EOL . PHP_EOL,
-    FILE_APPEND
-);
+
+/*
+ * Тело запроса в отдельный файл не сохраняется:
+ * в нём могут находиться пароли и иные чувствительные данные.
+ */
+
 if (
 
     $json === false ||

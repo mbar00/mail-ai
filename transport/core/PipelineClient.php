@@ -106,44 +106,57 @@ class PipelineClient
      * Запуск Pipeline.
      * ----------------------------------------------------------
      */
- public function process(
-    int $telegramId,
+public function process(
+    string $transport,
+    string $externalUserId,
     ?string $mode = null
 ): array
-    {
+{
 
-        $payload = [
+    $payload = [
 
-            'version' => 1,
+        'version' => 1,
 
-            'client_id' =>
+        'client_id' =>
+            $this->clientId,
 
-                $this->clientId,
+        'source' =>
+            $transport,
 
-            'source' =>
+        'transport' =>
+            $transport,
 
-                $this->source,
+        'token' =>
+            $this->token,
 
-            'token' =>
+        'external_user_id' =>
+            $externalUserId,
 
-                $this->token,
-			'telegram_id'  => $telegramId,
+        'mode' =>
+            $mode
+
+    ];
+
+    $this->logger->info(
+        'pipeline-client',
+        'Pipeline request',
+        [
+            'transport' =>
+                $transport,
+
+            'external_user_id' =>
+                $externalUserId,
 
             'mode' =>
-
                 $mode
+        ]
+    );
 
-        ];
-
-        return
-
-            $this->request(
-
-                $payload
-
-            );
-
-    }
+    return
+        $this->request(
+            $payload
+        );
+}
 
     /**
      * ----------------------------------------------------------

@@ -7,17 +7,41 @@ declare(strict_types=1);
  * Doctor.php
  * ============================================================
  *
- * Диагностика проекта Mail-AI.
+ * Единый диагностический модуль MailPilot.
+ *
+ * Используется:
+ *
+ * • на транспортной части;
+ * • на серверной части;
+ * • через doctorReceiver.php для удалённой диагностики.
+ *
+ * Doctor автоматически определяет роль приложения:
+ *
+ * SERVER:
+ *     config['database'] существует
+ *
+ * TRANSPORT:
+ *     config['database'] отсутствует
  *
  * Проверяет:
  *
- * • безопасность доступа;
- * • окружение PHP;
- * • расширения;
+ * • PHP;
+ * • PHP extensions;
+ * • каталоги;
  * • конфигурацию;
- * • структуру каталогов;
- * • шаблоны;
- * • AI Provider;
+ * • Logger;
+ * • Prompt;
+ * • Database (только SERVER);
+ * • Database settings (только SERVER);
+ * • IMAP profiles (только SERVER);
+ * • AI settings (только SERVER);
+ * • Telegram;
+ * • Telegram webhook;
+ * • MAX;
+ * • MAX webhook;
+ * • локальный AI;
+ *
+ * runRemote() возвращает только структурированный массив.
  *
  * ============================================================
  */
@@ -29,694 +53,1561 @@ require_once __DIR__ . '/AIClient.php';
 
 class Doctor extends Base
 {
+    /**
+     * SERVER / TRANSPORT
+     */
+    private string $role;
 
     /**
-     * Количество успешных проверок.
+     * Результаты проверок.
+     */
+    private array $checks = [];
+
+    /**
+     * Счётчики.
      */
     private int $passed = 0;
-
-    /**
-     * Количество неудачных проверок.
-     */
+    private int $warnings = 0;
     private int $failed = 0;
 
     /**
-     * Предупреждения.
-     */
-    private int $warnings = 0;
-
-    /**
-     * Рекомендации.
-     */
-    private array $recommendations = [];
-
-    /**
      * ----------------------------------------------------------
-     * Конструктор.
+     * Конструктор
      * ----------------------------------------------------------
      */
     public function __construct(array $config)
     {
         parent::__construct($config);
+
+        $this->role =
+            isset($config['database'])
+            && is_array($config['database'])
+                ? 'SERVER'
+                : 'TRANSPORT';
     }
 
     /**
      * ----------------------------------------------------------
-     * Запуск диагностики.
+     * Получить роль.
      * ----------------------------------------------------------
      */
-    public function run(): void
+    public function getRole(): string
     {
-
-        $this->checkAccess();
-
-        $this->logger->info(
-            'doctor',
-            'Doctor started'
-        );
-
-        $this->renderHeader();
-
-        $this->section('System');
-
-        $this->checkPhp();
-
-        $this->checkExtensions();
-
-        $this->section('Folders');
-
-        $this->checkFolders();
-
-        $this->section('Configuration');
-
-        $this->checkConfig();
-		$this->section('Prompt');
-
-$this->checkPrompt();
-
-$this->section('Logger');
-
-$this->checkLogger();
-
-$this->section('AI');
-
-$this->checkAI();
-		$this->summary();
-
-$this->renderFooter();
-
+        return $this->role;
     }
 
     /**
      * ----------------------------------------------------------
-     * Проверка доступа.
+     * Основной запуск.
+     * ----------------------------------------------------------
+     *
+     * @param bool $remote
+     *
+     * Если true:
+     *     HTML не выводится.
+     *
+     * Возвращается массив результатов.
+     */
+public function run(bool $remote = false): array
+{
+    $this->checkPhp();
+    $this->checkExtensions();
+    $this->checkFolders();
+    $this->checkConfig();
+    $this->checkLogger();
+    $this->checkPrompt();
+    if ($this->isServer()) {
+
+        $this->checkDatabase();
+        $this->checkDatabaseSettings();
+        $this->checkProfiles();
+ //       $this->checkLocalAI();
+
+    }
+
+    if ($this->isTransport()) {
+
+        $this->checkTelegram();
+        $this->checkMax();
+
+    }
+
+    
+
+    return $this->buildReport();
+}
+
+    /**
+     * ----------------------------------------------------------
+     * Удалённый запуск.
+     * ----------------------------------------------------------
+     *
+     * Используется doctorReceiver.php.
+     *
+     * Важно:
+     * этот метод НЕ проверяет API-токен.
+     *
+     * Авторизацию должен выполнить doctorReceiver.php
+     * до вызова Doctor.
+     */
+    public function runRemote(): array
+    {
+        return $this->run(true);
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Сброс состояния.
      * ----------------------------------------------------------
      */
-    private function checkAccess(): void
+    private function reset(): void
     {
+        $this->checks = [];
 
-        $doctor = $this->config['doctor'];
+        $this->passed = 0;
+        $this->warnings = 0;
+        $this->failed = 0;
+    }
 
-        if (
-            empty($doctor['enabled'])
-        ) {
+    /**
+     * ----------------------------------------------------------
+     * SERVER?
+     * ----------------------------------------------------------
+     */
+private function isServer(): bool
+{
+    return (
+        ($this->config['app']['role'] ?? '')
+        === 'server'
+    );
+}
 
-            http_response_code(403);
+private function isTransport(): bool
+{
+    return (
+        ($this->config['app']['role'] ?? '')
+        === 'transport'
+    );
+}
 
-            exit('Doctor disabled.');
 
+    /**
+     * ----------------------------------------------------------
+     * Добавить результат.
+     * ----------------------------------------------------------
+     */
+    private function addCheck(
+        string $section,
+        string $name,
+        string $status,
+        string $message = '',
+        array $data = []
+    ): void {
+
+        switch ($status) {
+
+            case 'OK':
+                $this->passed++;
+                break;
+
+            case 'WARNING':
+                $this->warnings++;
+                break;
+
+            case 'ERROR':
+                $this->failed++;
+                break;
         }
 
-        $key =
-            $_GET['key'] ?? '';
-
-        if (
-            $key !== $doctor['key']
-        ) {
-
-            $this->logger->warning(
-                'doctor',
-                'Invalid access key',
-                [
-                    'ip' =>
-                        $_SERVER['REMOTE_ADDR'] ?? 'unknown'
-                ]
-            );
-
-            http_response_code(403);
-
-            exit('Access denied.');
-
-        }
-
+        $this->checks[] = [
+            'section' => $section,
+            'name' => $name,
+            'status' => $status,
+            'message' => $message,
+            'data' => $data
+        ];
     }
 
     /**
      * ----------------------------------------------------------
-     * Заголовок страницы.
-     * ----------------------------------------------------------
-     */
-    private function renderHeader(): void
-    {
-
-        echo <<<HTML
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-
-<meta charset="UTF-8">
-
-<title>Mail-AI Doctor</title>
-
-<style>
-
-body{
-
-    font-family:Consolas,monospace;
-
-    background:#f5f5f5;
-
-    padding:25px;
-
-}
-
-h1{
-
-    color:#333;
-
-}
-
-h2{
-
-    margin-top:35px;
-
-    border-bottom:1px solid #ccc;
-
-}
-
-.ok{
-
-    color:green;
-
-}
-
-.fail{
-
-    color:red;
-
-}
-
-.warn{
-
-    color:#d08a00;
-
-}
-
-.item{
-
-    margin:6px 0;
-
-}
-
-</style>
-
-</head>
-
-<body>
-
-<h1>Mail-AI Doctor</h1>
-
-HTML;
-
-    }
-
-    /**
-     * ----------------------------------------------------------
-     * Вывести заголовок раздела.
-     * ----------------------------------------------------------
-     */
-    private function section(
-        string $title
-    ): void
-    {
-
-        echo "<h2>{$title}</h2>";
-
-    }
-    /**
-     * ----------------------------------------------------------
-     * Вывести результат проверки.
-     * ----------------------------------------------------------
-     */
-    private function result(
-        bool $success,
-        string $title,
-        string $message = ''
-    ): void
-    {
-
-        if ($success) {
-
-            $this->passed++;
-
-            $class = 'ok';
-            $icon  = '✓';
-            $text  = 'OK';
-
-        } else {
-
-            $this->failed++;
-
-            $class = 'fail';
-            $icon  = '✗';
-            $text  = 'FAIL';
-
-        }
-
-        echo
-            '<div class="item">' .
-            "<span class=\"{$class}\">{$icon}</span> " .
-            "<strong>{$title}</strong> ";
-
-        if ($message !== '') {
-
-            echo '- ' . htmlspecialchars($message);
-
-        } else {
-
-            echo "- {$text}";
-
-        }
-
-        echo '</div>';
-
-    }
-
-    /**
-     * ----------------------------------------------------------
-     * Проверка PHP.
+     * PHP
      * ----------------------------------------------------------
      */
     private function checkPhp(): void
     {
-
-        $this->result(
-
+        $versionOk =
             version_compare(
                 PHP_VERSION,
                 '8.3',
                 '>='
-            ),
+            );
 
-            'PHP Version',
-
+        $this->addCheck(
+            'System',
+            'PHP version',
+            $versionOk ? 'OK' : 'ERROR',
             PHP_VERSION
-
         );
 
-        $this->result(
-
-            true,
-
+        $this->addCheck(
+            'System',
             'Memory limit',
-
-            ini_get('memory_limit')
-
+            'OK',
+            (string) ini_get('memory_limit')
         );
 
-        $this->result(
-
-            true,
-
+        $this->addCheck(
+            'System',
             'Max execution time',
-
-            ini_get('max_execution_time') . ' sec'
-
+            'OK',
+            (string) ini_get('max_execution_time') . ' sec'
         );
 
-        $this->result(
+        $timezone =
+            date_default_timezone_get();
 
-            true,
-
+        $this->addCheck(
+            'System',
             'Timezone',
-
-            date_default_timezone_get()
-
+            'OK',
+            $timezone
         );
-
     }
 
     /**
      * ----------------------------------------------------------
-     * Проверка расширений.
+     * PHP extensions
      * ----------------------------------------------------------
      */
     private function checkExtensions(): void
     {
-
         $extensions = [
-
             'curl',
             'imap',
             'json',
             'mbstring',
-            'openssl'
-
+            'openssl',
+            'pdo'
         ];
 
-        foreach ($extensions as $ext) {
-
-            $this->result(
-
-                extension_loaded($ext),
-
-                "Extension: {$ext}"
-
-            );
-
+        /**
+         * pdo_mysql нужен только серверу,
+         * потому что только сервер работает с БД.
+         */
+        if ($this->isServer()) {
+            $extensions[] = 'pdo_mysql';
         }
 
+        foreach ($extensions as $extension) {
+
+            $loaded =
+                extension_loaded($extension);
+
+            $this->addCheck(
+                'PHP extensions',
+                $extension,
+                $loaded ? 'OK' : 'ERROR',
+                $loaded
+                    ? 'Extension loaded'
+                    : 'Extension is not loaded'
+            );
+        }
     }
 
     /**
      * ----------------------------------------------------------
-     * Проверка каталогов.
+     * Folders
      * ----------------------------------------------------------
      */
     private function checkFolders(): void
     {
+        $root = dirname(__DIR__);
 
         $folders = [
-
             'cache',
             'logs',
             'templates',
-            'templates/prompts'
-
+            'templates/prompts',
+            'attachments'
         ];
 
         foreach ($folders as $folder) {
 
             $path =
-                dirname(__DIR__) .
+                $root .
                 DIRECTORY_SEPARATOR .
                 $folder;
 
-            $this->result(
+            $exists =
+                is_dir($path);
 
-                is_dir($path),
-
-                $folder
-
+            $this->addCheck(
+                'Folders',
+                $folder,
+                $exists ? 'OK' : 'ERROR',
+                $exists
+                    ? 'Directory exists'
+                    : 'Directory not found'
             );
 
+            if ($exists) {
+
+                $writable =
+                    is_writable($path);
+
+                $this->addCheck(
+                    'Folders',
+                    $folder . ' writable',
+                    $writable
+                        ? 'OK'
+                        : 'WARNING',
+                    $writable
+                        ? 'Writable'
+                        : 'Directory is not writable'
+                );
+            }
         }
 
-        $emails =
-
-            dirname(__DIR__) .
-
+        $cacheFile =
+            $root .
             '/cache/emails.json';
 
-        $this->result(
+        $this->addCheck(
+            'Folders',
+            'cache/emails.json',
+            file_exists($cacheFile)
+                ? 'OK'
+                : 'WARNING',
+            file_exists($cacheFile)
+                ? 'File exists'
+                : 'File not found yet'
+        );
+    }
 
-            file_exists($emails),
+  /**
+ * ----------------------------------------------------------
+ * Configuration
+ * ----------------------------------------------------------
+ */
+private function checkConfig(): void
+{
+    /**
+     * Роль текущей части системы.
+     */
+    $isServer = $this->isServer();
 
-            'cache/emails.json'
+    /**
+     * Базовые секции, обязательные для обеих частей.
+     */
+    $required = [
+        'logger',
+        'doctor',
+        'templates',
+        'transport',
+        'cache',
+        'app'
+    ];
 
+    /**
+     * Telegram и MAX используются только транспортом.
+     */
+    if (!$isServer) {
+        $required[] = 'telegram';
+        $required[] = 'max';
+    }
+
+    foreach ($required as $section) {
+
+        $exists =
+            isset($this->config[$section])
+            && is_array($this->config[$section]);
+
+        $this->addCheck(
+            'Configuration',
+            $section,
+            $exists ? 'OK' : 'ERROR',
+            $exists
+                ? 'Configuration section exists'
+                : 'Configuration section is missing'
+        );
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Database
+     * ----------------------------------------------------------
+     *
+     * SERVER:
+     *   секция обязательна.
+     *
+     * TRANSPORT:
+     *   БД не используется.
+     */
+    if ($isServer) {
+
+        $exists =
+            isset($this->config['database'])
+            && is_array($this->config['database']);
+
+        $this->addCheck(
+            'Configuration',
+            'database',
+            $exists ? 'OK' : 'ERROR',
+            $exists
+                ? 'Database configuration exists'
+                : 'Database configuration is missing'
         );
 
-        $this->result(
+    } else {
 
-            is_writable(
-                dirname(__DIR__) . '/cache'
-            ),
+        $this->addCheck(
+            'Configuration',
+            'database',
+            'INFO',
+            'Database is not used by transport'
+        );
+    }
 
-            'cache writable'
+    /**
+     * ----------------------------------------------------------
+     * Doctor
+     * ----------------------------------------------------------
+     */
+    $doctor =
+        $this->config['doctor']
+        ?? [];
 
+    /**
+     * Doctor enabled.
+     */
+    $doctorEnabled =
+        !empty($doctor['enabled']);
+
+    $this->addCheck(
+        'Configuration',
+        'doctor.enabled',
+        $doctorEnabled
+            ? 'OK'
+            : 'WARNING',
+        $doctorEnabled
+            ? 'Enabled'
+            : 'Doctor is disabled'
+    );
+
+    /**
+     * Doctor key.
+     */
+    $doctorKey =
+        $doctor['key']
+        ?? '';
+
+    $doctorKeyConfigured =
+        $this->isConfiguredValue(
+            $doctorKey
         );
 
-    }
+    $this->addCheck(
+        'Configuration',
+        'doctor.key',
+        $doctorKeyConfigured
+            ? 'OK'
+            : 'ERROR',
+        $doctorKeyConfigured
+            ? 'Access key configured'
+            : 'Access key is empty'
+    );
 
     /**
      * ----------------------------------------------------------
-     * Проверка конфигурации.
+     * Server Doctor endpoint
      * ----------------------------------------------------------
+     *
+     * Имеет смысл только на транспортной части.
      */
-    private function checkConfig(): void
-    {
+    if (!$isServer) {
 
-        $required = [
+        $serverEndpoint =
+            $doctor['server_endpoint']
+            ?? '';
 
-            'telegram',
-
-            'imap',
-
-            'ai',
-
-            'logger',
-
-            'doctor',
-
-            'templates'
-
-        ];
-
-        foreach ($required as $section) {
-
-            $this->result(
-
-                isset(
-                    $this->config[$section]
-                ),
-
-                "config: {$section}"
-
+        $serverEndpointConfigured =
+            $this->isConfiguredValue(
+                $serverEndpoint
             );
 
-        }
-
+        $this->addCheck(
+            'Configuration',
+            'doctor.server_endpoint',
+            $serverEndpointConfigured
+                ? 'OK'
+                : 'WARNING',
+            $serverEndpointConfigured
+                ? 'Server Doctor endpoint configured'
+                : 'Server Doctor endpoint is not configured'
+        );
     }
+
     /**
      * ----------------------------------------------------------
-     * Проверка Prompt.
+     * Telegram / MAX
      * ----------------------------------------------------------
+     *
+     * Эти параметры принадлежат транспортной части.
+     *
+     * На SERVER:
+     *   ничего не проверяем и даже не обращаемся
+     *   к соответствующим секциям конфигурации.
      */
-    private function checkPrompt(): void
-    {
+    if (!$isServer) {
 
-        try {
+        /**
+         * Telegram.
+         */
+        $telegram =
+            $this->config['telegram']
+            ?? [];
 
-            $prompt = Prompt::render(
+        $telegramToken =
+            $telegram['token']
+            ?? '';
 
-                $this->config,
-
-                'summarize',
-
-                [
-
-                    'from' => 'Doctor',
-
-                    'to' => 'Mail-AI',
-
-                    'subject' => 'Prompt test',
-
-                    'date' => date('d.m.Y H:i'),
-
-                    'attachments' => '',
-
-                    'text' => 'This is a test.'
-
-                ]
-
+        $telegramConfigured =
+            $this->isConfiguredValue(
+                $telegramToken
             );
 
-            $this->result(
+        $this->addCheck(
+            'Configuration',
+            'telegram.token',
+            $telegramConfigured
+                ? 'OK'
+                : 'ERROR',
+            $telegramConfigured
+                ? 'Token configured'
+                : 'Telegram token is empty'
+        );
 
-                strlen($prompt) > 0,
+        /**
+         * MAX.
+         */
+        $max =
+            $this->config['max']
+            ?? [];
 
-                'Prompt rendering'
+        $maxToken =
+            $max['token']
+            ?? '';
 
+        $maxConfigured =
+            $this->isConfiguredValue(
+                $maxToken
             );
 
-        }
-
-        catch (Throwable $e) {
-
-            $this->result(
-
-                false,
-
-                'Prompt rendering',
-
-                $e->getMessage()
-
-            );
-
-        }
-
+        $this->addCheck(
+            'Configuration',
+            'max.token',
+            $maxConfigured
+                ? 'OK'
+                : 'ERROR',
+            $maxConfigured
+                ? 'Token configured'
+                : 'MAX token is empty'
+        );
     }
+}
 
     /**
      * ----------------------------------------------------------
-     * Проверка Logger.
+     * Logger
      * ----------------------------------------------------------
      */
     private function checkLogger(): void
     {
-
         try {
 
             $this->logger->info(
-
                 'doctor',
-
                 'Logger self-test'
-
             );
 
-            $this->result(
-
-                true,
-
-                'Logger'
-
-            );
-
-        }
-
-        catch (Throwable $e) {
-
-            $this->result(
-
-                false,
-
+            $this->addCheck(
                 'Logger',
-
-                $e->getMessage()
-
+                'Logger',
+                'OK',
+                'Logger self-test completed'
             );
 
-        }
+        } catch (Throwable $e) {
 
+            $this->addCheck(
+                'Logger',
+                'Logger',
+                'ERROR',
+                $e->getMessage()
+            );
+        }
     }
 
     /**
      * ----------------------------------------------------------
-     * Проверка AI.
+     * Prompt
      * ----------------------------------------------------------
      */
-    private function checkAI(): void
-    {
+private function checkPrompt(): void
+{
+    try {
 
-        try {
+        /**
+         * На сервере используется серверный prompt,
+         * который ожидает {{message}}.
+         *
+         * На транспорте используется транспортный prompt,
+         * который ожидает:
+         * {{from}}
+         * {{to}}
+         * {{subject}}
+         * {{date}}
+         * {{attachments}}
+         * {{text}}
+         */
+        if ($this->isServer()) {
 
-            $ai = new AIClient(
-
-                $this->config
-
-            );
-
-            $models =
-
-                $ai->getModels();
-
-            if (
-
-                empty($models)
-
-            ) {
-
-                $this->result(
-
-                    false,
-
-                    'AI models',
-
-                    'No models returned'
-
-                );
-
-                return;
-
-            }
-
-            $this->result(
-
-                true,
-
-                'AI connection'
-
-            );
-
-            echo '<br>';
-
-            echo '<strong>Available models:</strong><br><br>';
-
-            foreach (
-
-                $models as $model
-
-            ) {
-
-                echo
-
-                    '&nbsp;&nbsp;• ' .
-
-                    htmlspecialchars($model) .
-
-                    '<br>';
-
-            }
-
-        }
-
-        catch (Throwable $e) {
-
-            $this->result(
-
-                false,
-
-                'AI connection',
-
-                $e->getMessage()
-
-            );
-
-        }
-
-    }
-    /**
-     * ----------------------------------------------------------
-     * Вывести итог.
-     * ----------------------------------------------------------
-     */
-    private function summary(): void
-    {
-
-        $this->section('Summary');
-
-        echo '<br>';
-
-        echo '<strong>Passed:</strong> ' .
-            $this->passed;
-
-        echo '<br>';
-
-        echo '<strong>Failed:</strong> ' .
-            $this->failed;
-
-        echo '<br><br>';
-
-        if ($this->failed === 0) {
-
-            echo
-                '<span class="ok"><strong>Everything is OK.</strong></span>';
+            $variables = [
+                'message' =>
+                    'Doctor prompt test: test message.'
+            ];
 
         } else {
 
-            echo
-                '<span class="fail"><strong>Some checks failed.</strong></span>';
+            $variables = [
+                'from' =>
+                    'Doctor',
 
+                'to' =>
+                    'MailPilot',
+
+                'subject' =>
+                    'Prompt test',
+
+                'date' =>
+                    date('d.m.Y H:i'),
+
+                'attachments' =>
+                    '',
+
+                'text' =>
+                    'This is a Doctor prompt test.'
+            ];
         }
 
+        $prompt = Prompt::render(
+            $this->config,
+            'summarize',
+            $variables
+        );
+
+        $this->addCheck(
+            'Prompt',
+            'Prompt rendering',
+            strlen($prompt) > 0
+                ? 'OK'
+                : 'ERROR',
+            strlen($prompt) > 0
+                ? 'Prompt rendered successfully'
+                : 'Prompt is empty'
+        );
+
+    } catch (Throwable $e) {
+
+        $this->addCheck(
+            'Prompt',
+            'Prompt rendering',
+            'ERROR',
+            $e->getMessage()
+        );
+    }
+}
+
+    /**
+     * ----------------------------------------------------------
+     * Database
+     * ----------------------------------------------------------
+     */
+    private function checkDatabase(): void
+    {
+        if (!$this->isServer()) {
+            return;
+        }
+
+        $database =
+            $this->config['database']
+            ?? null;
+
+        if (!is_array($database)) {
+
+            $this->addCheck(
+                'Database',
+                'Configuration',
+                'ERROR',
+                'Database configuration is missing'
+            );
+
+            return;
+        }
+
+        $required = [
+            'host',
+            'dbname',
+            'username',
+            'password'
+        ];
+
+        foreach ($required as $key) {
+
+            if (
+                !array_key_exists(
+                    $key,
+                    $database
+                )
+            ) {
+
+                $this->addCheck(
+                    'Database',
+                    "database.{$key}",
+                    'ERROR',
+                    'Parameter is missing'
+                );
+            }
+        }
+
+        try {
+
+            $pdo =
+                $this->createPdo();
+
+            $this->addCheck(
+                'Database',
+                'MySQL connection',
+                'OK',
+                'Connection established'
+            );
+
+            $this->checkDatabaseTables($pdo);
+
+        } catch (Throwable $e) {
+
+            $this->addCheck(
+                'Database',
+                'MySQL connection',
+                'ERROR',
+                $e->getMessage()
+            );
+        }
     }
 
     /**
      * ----------------------------------------------------------
-     * Закрыть страницу.
+     * Database tables
      * ----------------------------------------------------------
      */
-    private function renderFooter(): void
+    private function checkDatabaseTables(PDO $pdo): void
     {
+        $tables = [
+            'mai_users',
+            'mai_profiles',
+            'mai_user_identities',
+            'mai_settings'
+        ];
 
-        echo <<<HTML
+        foreach ($tables as $table) {
 
-</body>
-</html>
+            try {
 
-HTML;
+                $stmt =
+                    $pdo->prepare(
+                        'SELECT 1
+                         FROM information_schema.tables
+                         WHERE table_schema = ?
+                         AND table_name = ?
+                         LIMIT 1'
+                    );
 
+                $stmt->execute(
+                    [
+                        $this->config['database']['dbname'],
+                        $table
+                    ]
+                );
+
+                $exists =
+                    (bool) $stmt->fetchColumn();
+
+                $this->addCheck(
+                    'Database',
+                    "Table {$table}",
+                    $exists
+                        ? 'OK'
+                        : 'ERROR',
+                    $exists
+                        ? 'Table exists'
+                        : 'Table not found'
+                );
+
+            } catch (Throwable $e) {
+
+                $this->addCheck(
+                    'Database',
+                    "Table {$table}",
+                    'ERROR',
+                    $e->getMessage()
+                );
+            }
+        }
     }
 
+    /**
+     * ----------------------------------------------------------
+     * Database settings
+     * ----------------------------------------------------------
+     */
+    private function checkDatabaseSettings(): void
+    {
+        if (!$this->isServer()) {
+            return;
+        }
+
+        try {
+
+            $pdo =
+                $this->createPdo();
+
+            $requiredSettings = [
+                'master_password_hash',
+                'user_password_hash',
+                'system_initialized',
+                'version'
+            ];
+
+            foreach ($requiredSettings as $setting) {
+
+                $stmt =
+                    $pdo->prepare(
+                        'SELECT setting_value
+                         FROM mai_settings
+                         WHERE setting_key = ?
+                         LIMIT 1'
+                    );
+
+                $stmt->execute(
+                    [$setting]
+                );
+
+                $value =
+                    $stmt->fetchColumn();
+
+                $exists =
+                    $value !== false
+                    && $value !== null
+                    && $value !== '';
+
+                $this->addCheck(
+                    'Database settings',
+                    $setting,
+                    $exists
+                        ? 'OK'
+                        : 'WARNING',
+                    $exists
+                        ? 'Setting exists'
+                        : 'Setting not found'
+                );
+            }
+
+        } catch (Throwable $e) {
+
+            $this->addCheck(
+                'Database settings',
+                'Settings access',
+                'ERROR',
+                $e->getMessage()
+            );
+        }
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Profiles / AI settings
+     * ----------------------------------------------------------
+     *
+     * Никаких попыток подключения к пользовательскому IMAP
+     * или AI здесь нет.
+     *
+     * Проверяем только наличие записей.
+     */
+    private function checkProfiles(): void
+    {
+        if (!$this->isServer()) {
+            return;
+        }
+
+        try {
+
+            $pdo =
+                $this->createPdo();
+
+            /**
+             * IMAP profiles.
+             */
+            $stmt =
+                $pdo->query(
+                    'SELECT COUNT(*) FROM mai_profiles'
+                );
+
+            $count =
+                (int) $stmt->fetchColumn();
+
+            $this->addCheck(
+                'Database profiles',
+                'IMAP profiles',
+                $count > 0
+                    ? 'OK'
+                    : 'WARNING',
+                $count > 0
+                    ? "Found {$count} IMAP profile(s)"
+                    : 'IMAP profile not found. Please create a corresponding profile.'
+            );
+
+            /**
+             * AI settings.
+             */
+            $stmt =
+                $pdo->query(
+                    "SELECT COUNT(*)
+                     FROM mai_settings
+                     WHERE setting_key LIKE 'ai_%'"
+                );
+
+            $aiCount =
+                (int) $stmt->fetchColumn();
+
+            $this->addCheck(
+                'Database profiles',
+                'AI provider settings',
+                $aiCount > 0
+                    ? 'OK'
+                    : 'WARNING',
+                $aiCount > 0
+                    ? "Found {$aiCount} AI setting(s)"
+                    : 'AI provider settings not found in database.'
+            );
+
+        } catch (Throwable $e) {
+
+            $this->addCheck(
+                'Database profiles',
+                'Profiles access',
+                'ERROR',
+                $e->getMessage()
+            );
+        }
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Telegram
+     * ----------------------------------------------------------
+     */
+    private function checkTelegram(): void
+    {
+        $telegram =
+            $this->config['telegram']
+            ?? [];
+
+        $token =
+            $telegram['token']
+            ?? '';
+
+        if (!$this->isConfiguredValue($token)) {
+            return;
+        }
+
+        /**
+         * API.
+         */
+        $url =
+            'https://api.telegram.org/bot' .
+            $token .
+            '/getMe';
+
+        $response =
+            $this->httpJson($url);
+
+        if (!$response['success']) {
+
+            $this->addCheck(
+                'Telegram',
+                'API connection',
+                'ERROR',
+                $response['message']
+            );
+
+            return;
+        }
+
+        $this->addCheck(
+            'Telegram',
+            'API connection',
+            'OK',
+            'Telegram API available'
+        );
+
+        /**
+         * Webhook.
+         */
+        $webhookUrl =
+            'https://api.telegram.org/bot' .
+            $token .
+            '/getWebhookInfo';
+
+        $webhook =
+            $this->httpJson($webhookUrl);
+
+        if (!$webhook['success']) {
+
+            $this->addCheck(
+                'Telegram',
+                'Webhook',
+                'WARNING',
+                'Unable to determine webhook status'
+            );
+
+            return;
+        }
+
+        $info =
+            $webhook['data']['result']
+            ?? [];
+
+        $webhookAddress =
+            $info['url']
+            ?? '';
+
+        if ($webhookAddress === '') {
+
+            $this->addCheck(
+                'Telegram',
+                'Webhook',
+                'WARNING',
+                'Telegram webhook is not configured'
+            );
+
+            return;
+        }
+
+        $lastError =
+            $info['last_error_message']
+            ?? '';
+
+        $this->addCheck(
+            'Telegram',
+            'Webhook',
+            $lastError === ''
+                ? 'OK'
+                : 'WARNING',
+            $lastError === ''
+                ? 'Webhook configured'
+                : 'Webhook configured; last error: ' . $lastError
+        );
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * MAX
+     * ----------------------------------------------------------
+     */
+    private function checkMax(): void
+    {
+        $max =
+            $this->config['max']
+            ?? [];
+
+        $token =
+            $max['token']
+            ?? '';
+
+        if (!$this->isConfiguredValue($token)) {
+
+            $this->addCheck(
+                'MAX',
+                'API configuration',
+                'WARNING',
+                'MAX token is not configured'
+            );
+
+            return;
+        }
+
+        $apiUrl =
+            rtrim(
+                $max['api_url']
+                ?? 'https://platform-api2.max.ru',
+                '/'
+            );
+
+        /**
+         * API.
+         */
+$caInfo = (string) (
+    $max['ca_info'] ?? ''
+);
+
+$me = $this->httpJson(
+    $apiUrl . '/me',
+    [
+        'Authorization: ' . $token
+    ],
+    $caInfo
+);
+
+        if (!$me['success']) {
+
+            $this->addCheck(
+                'MAX',
+                'API connection',
+                'ERROR',
+                $me['message']
+            );
+
+            return;
+        }
+
+        $this->addCheck(
+            'MAX',
+            'API connection',
+            'OK',
+            'MAX API available'
+        );
+
+        /**
+         * Webhook subscription.
+         */
+$subscriptions = $this->httpJson(
+    $apiUrl . '/subscriptions',
+    [
+        'Authorization: ' . $token
+    ],
+    $caInfo
+);
+
+        if (!$subscriptions['success']) {
+
+            $this->addCheck(
+                'MAX',
+                'Webhook',
+                'WARNING',
+                'Unable to determine webhook status'
+            );
+
+            return;
+        }
+
+        $hasSubscription =
+            $this->hasMaxSubscription(
+                $subscriptions['data']
+            );
+
+        $this->addCheck(
+            'MAX',
+            'Webhook',
+            $hasSubscription
+                ? 'OK'
+                : 'WARNING',
+            $hasSubscription
+                ? 'Webhook subscription exists'
+                : 'MAX webhook subscription not found'
+        );
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * MAX webhook helper
+     * ----------------------------------------------------------
+     */
+    private function hasMaxSubscription(
+        array $data
+    ): bool {
+
+        if (
+            isset($data['subscriptions'])
+            && is_array($data['subscriptions'])
+        ) {
+
+            return count(
+                $data['subscriptions']
+            ) > 0;
+        }
+
+        if (
+            isset($data['result'])
+            && is_array($data['result'])
+        ) {
+
+            return count(
+                $data['result']
+            ) > 0;
+        }
+
+        return
+            array_is_list($data)
+            && count($data) > 0;
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Local AI
+     * ----------------------------------------------------------
+     */
+    private function checkLocalAI(): void
+    {
+        if (
+            !isset($this->config['ai'])
+            || !is_array($this->config['ai'])
+        ) {
+
+            $this->addCheck(
+                'AI',
+                'Configuration',
+                'WARNING',
+                'AI configuration is not present in local config'
+            );
+
+            return;
+        }
+
+        $ai =
+            $this->config['ai'];
+
+        if (
+            isset($ai['enabled'])
+            && !$ai['enabled']
+        ) {
+
+            $this->addCheck(
+                'AI',
+                'Configuration',
+                'WARNING',
+                'Local AI provider is disabled'
+            );
+
+            return;
+        }
+
+        if (
+            empty($ai['url'])
+            || empty($ai['api_key'])
+            || empty($ai['model'])
+        ) {
+
+            $this->addCheck(
+                'AI',
+                'Configuration',
+                'ERROR',
+                'AI configuration is incomplete'
+            );
+
+            return;
+        }
+
+        try {
+
+            $client =
+                new AIClient(
+                    $this->config
+                );
+
+            $models =
+                $client->getModels();
+
+            $this->addCheck(
+                'AI',
+                'AI connection',
+                !empty($models)
+                    ? 'OK'
+                    : 'ERROR',
+                !empty($models)
+                    ? 'AI provider is available'
+                    : 'No models returned'
+            );
+
+        } catch (Throwable $e) {
+
+            $this->addCheck(
+                'AI',
+                'AI connection',
+                'ERROR',
+                $e->getMessage()
+            );
+        }
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * PDO
+     * ----------------------------------------------------------
+     */
+    private function createPdo(): PDO
+    {
+        if (!$this->isServer()) {
+            throw new RuntimeException(
+                'Database is not available on transport'
+            );
+        }
+
+        $database =
+            $this->config['database']
+            ?? null;
+
+        if (!is_array($database)) {
+            throw new RuntimeException(
+                'Database configuration is missing'
+            );
+        }
+
+        $dsn =
+            'mysql:host=' .
+            ($database['host'] ?? '') .
+            ';dbname=' .
+            ($database['dbname'] ?? '') .
+            ';charset=utf8mb4';
+
+        return new PDO(
+            $dsn,
+            $database['username'] ?? '',
+            $database['password'] ?? '',
+            [
+                PDO::ATTR_ERRMODE =>
+                    PDO::ERRMODE_EXCEPTION,
+
+                PDO::ATTR_DEFAULT_FETCH_MODE =>
+                    PDO::FETCH_ASSOC,
+
+                PDO::ATTR_EMULATE_PREPARES =>
+                    false
+            ]
+        );
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * HTTP JSON
+     * ----------------------------------------------------------
+     */
+private function httpJson(
+    string $url,
+    array $headers = [],
+    string $caInfo = ''
+): array {
+
+    $ch = curl_init($url);
+
+    $options = [
+        CURLOPT_RETURNTRANSFER => true,
+
+        CURLOPT_TIMEOUT => 15,
+
+        CURLOPT_CONNECTTIMEOUT => 5,
+
+        CURLOPT_HTTPHEADER => array_merge(
+            [
+                'Accept: application/json'
+            ],
+            $headers
+        ),
+
+        CURLOPT_SSL_VERIFYPEER => true,
+
+        CURLOPT_SSL_VERIFYHOST => 2
+    ];
+
+    /*
+     * Если для конкретного API указан собственный
+     * CA bundle — используем его.
+     */
+    if ($caInfo !== '') {
+
+        if (is_file($caInfo) && is_readable($caInfo)) {
+
+            $options[CURLOPT_CAINFO] = $caInfo;
+
+        } else {
+
+            return [
+                'success' => false,
+                'message' =>
+                    'CA bundle not found or not readable: ' .
+                    $caInfo
+            ];
+        }
+    }
+
+    curl_setopt_array(
+        $ch,
+        $options
+    );
+
+    $body = curl_exec($ch);
+
+    $error = curl_error($ch);
+
+    $httpCode = (int) curl_getinfo(
+        $ch,
+        CURLINFO_HTTP_CODE
+    );
+
+    curl_close($ch);
+
+    if ($body === false) {
+
+        return [
+            'success' => false,
+            'message' =>
+                $error !== ''
+                    ? $error
+                    : 'HTTP request failed'
+        ];
+    }
+
+    $json = json_decode(
+        $body,
+        true
+    );
+
+    if (!is_array($json)) {
+
+        return [
+            'success' => false,
+            'message' =>
+                "Invalid JSON response (HTTP {$httpCode})"
+        ];
+    }
+
+    /*
+     * Telegram:
+     *
+     * {
+     *     "ok": true,
+     *     ...
+     * }
+     */
+    if (array_key_exists('ok', $json)) {
+
+        return [
+            'success' =>
+                $json['ok'] === true,
+
+            'message' =>
+                $json['description']
+                ?? "HTTP {$httpCode}",
+
+            'data' =>
+                $json
+        ];
+    }
+
+    /*
+     * MAX и прочие REST API:
+     * успешным считаем HTTP 2xx.
+     */
+    return [
+        'success' =>
+            $httpCode >= 200
+            && $httpCode < 300,
+
+        'message' =>
+            $httpCode >= 200
+                && $httpCode < 300
+                ? 'Request successful'
+                : "HTTP {$httpCode}",
+
+        'data' =>
+            $json
+    ];
+}
+
+    /**
+     * ----------------------------------------------------------
+     * Configured value
+     * ----------------------------------------------------------
+     */
+    private function isConfiguredValue(
+        mixed $value
+    ): bool {
+
+        if (!is_string($value)) {
+            return !empty($value);
+        }
+
+        return
+            $value !== ''
+            && $value !== '***'
+            && $value !== 'CHANGE_ME';
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Итоговый отчёт.
+     * ----------------------------------------------------------
+     */
+    private function buildReport(): array
+    {
+        $status =
+            $this->failed > 0
+                ? 'ERROR'
+                : (
+                    $this->warnings > 0
+                        ? 'WARNING'
+                        : 'OK'
+                );
+
+        return [
+            'status' => $status,
+
+            'source' =>
+                $this->role === 'SERVER'
+                    ? 'server'
+                    : 'transport',
+
+            'role' =>
+                $this->role,
+
+            'summary' => [
+                'passed' =>
+                    $this->passed,
+
+                'warnings' =>
+                    $this->warnings,
+
+                'failed' =>
+                    $this->failed,
+
+                'total' =>
+                    count($this->checks)
+            ],
+
+            'checks' =>
+                $this->checks,
+
+            'generated_at' =>
+                date('c')
+        ];
+    }
+
+    /**
+     * ----------------------------------------------------------
+     * Получить отчёт.
+     * ----------------------------------------------------------
+     */
+    public function getReport(): array
+    {
+        return $this->buildReport();
+    }
 }

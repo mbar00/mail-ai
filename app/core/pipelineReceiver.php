@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', '1');
 
 header('Content-Type: application/json; charset=UTF-8');
 
@@ -34,27 +34,36 @@ require_once PROJECT_ROOT . '/core/ProfileRepository.php';
 require_once PROJECT_ROOT . '/core/SettingsRepository.php';
 require_once PROJECT_ROOT . '/core/AuthenticationService.php';
 
+
+/*
+ * ----------------------------------------------------------
+ * Services
+ * ----------------------------------------------------------
+ */
+
 $logger = new Logger($config);
 
 $database = new Database($config);
 
-$userRepository = new UserRepository($database);
+$userRepository = new UserRepository(
+    $database
+);
 
-$profileRepository = new ProfileRepository($database);
+$profileRepository = new ProfileRepository(
+    $database
+);
 
-$settingsRepository = new SettingsRepository($database);
+$settingsRepository = new SettingsRepository(
+    $database
+);
 
 $authentication = new AuthenticationService(
-
     $userRepository,
-
     $profileRepository,
-
     $settingsRepository,
-
     $logger
-
 );
+
 
 /*
  * ----------------------------------------------------------
@@ -66,19 +75,15 @@ function respond(
     bool $success,
     string $message,
     array $payload = []
-): void
-{
+): void {
 
     echo json_encode(
 
         array_merge(
 
             [
-
                 'success' => $success,
-
                 'message' => $message
-
             ],
 
             $payload
@@ -92,8 +97,8 @@ function respond(
     );
 
     exit;
-
 }
+
 
 /*
  * ----------------------------------------------------------
@@ -101,33 +106,90 @@ function respond(
  * ----------------------------------------------------------
  */
 
-$raw = file_get_contents('php://input');
-//error_log("PIPELINE REQUEST: " . $raw);
-$data = json_decode(
-
-    $raw,
-
-    true
-
+$raw = file_get_contents(
+    'php://input'
 );
-$telegramId = (int)($data['telegram_id'] ?? 0);
 
-if (
+$data = json_decode(
+    $raw,
+    true
+);
 
-    $telegramId <= 0
 
-) {
+/*
+ * ----------------------------------------------------------
+ * Проверяем JSON
+ * ----------------------------------------------------------
+ */
 
-    throw new Exception(
+if (!is_array($data)) {
 
-        'telegram_id is missing'
+    http_response_code(400);
 
+    respond(
+        false,
+        'Invalid JSON'
     );
 
 }
 
 
-if (!is_array($data)) {
+/*
+ * ----------------------------------------------------------
+ * Transport
+ * ----------------------------------------------------------
+ *
+ * Обязательно:
+ *
+ *     telegram
+ *     max
+ *
+ * ----------------------------------------------------------
+ */
+
+$transport = trim(
+
+    (string)(
+        $data['transport']
+        ?? ''
+    )
+
+);
+
+if ($transport === '') {
+
+    http_response_code(400);
+
+    respond(
+        false,
+        'transport is missing'
+    );
+
+}
+
+
+/*
+ * ----------------------------------------------------------
+ * Проверяем допустимый transport
+ * ----------------------------------------------------------
+ */
+
+if (
+
+    !in_array(
+
+        $transport,
+
+        [
+            'telegram',
+            'max'
+        ],
+
+        true
+
+    )
+
+) {
 
     http_response_code(400);
 
@@ -135,15 +197,57 @@ if (!is_array($data)) {
 
         false,
 
-        'Invalid JSON'
+        'Unsupported transport',
+
+        [
+            'transport' => $transport
+        ]
 
     );
 
 }
 
+
 /*
  * ----------------------------------------------------------
- * Проверяем Token
+ * External user ID
+ * ----------------------------------------------------------
+ *
+ * Идентификатор пользователя внутри транспорта.
+ *
+ * Telegram:
+ *     external_user_id = Telegram user ID
+ *
+ * MAX:
+ *     external_user_id = MAX user ID
+ *
+ * ----------------------------------------------------------
+ */
+
+$externalUserId = trim(
+
+    (string)(
+        $data['external_user_id']
+        ?? ''
+    )
+
+);
+
+if ($externalUserId === '') {
+
+    http_response_code(400);
+
+    respond(
+        false,
+        'external_user_id is missing'
+    );
+
+}
+
+
+/*
+ * ----------------------------------------------------------
+ * Token
  * ----------------------------------------------------------
  */
 
@@ -156,21 +260,17 @@ if (
     http_response_code(401);
 
     respond(
-
         false,
-
         'Token not found'
-
     );
 
 }
 
+
 if (
 
     $data['token']
-
     !==
-
     $config['transport']['token']
 
 ) {
@@ -178,14 +278,52 @@ if (
     http_response_code(403);
 
     respond(
-
         false,
-
         'Invalid token'
-
     );
 
 }
+
+
+/*
+ * ----------------------------------------------------------
+ * Дополнительные данные пользователя
+ * ----------------------------------------------------------
+ *
+ * Пока не обязательны для Pipeline.
+ *
+ * Они могут использоваться AuthenticationService
+ * при необходимости синхронизации данных пользователя.
+ *
+ * ----------------------------------------------------------
+ */
+
+$username =
+
+    isset($data['username'])
+
+        ? (string)$data['username']
+
+        : null;
+
+
+$firstName =
+
+    isset($data['first_name'])
+
+        ? (string)$data['first_name']
+
+        : null;
+
+
+$lastName =
+
+    isset($data['last_name'])
+
+        ? (string)$data['last_name']
+
+        : null;
+
 
 /*
  * ----------------------------------------------------------
@@ -193,9 +331,20 @@ if (
  * ----------------------------------------------------------
  */
 
-$telegramId = (int)($data['telegram_id'] ?? 0);
+$user = $authentication->login(
 
-$user = $authentication->login($telegramId);
+    $transport,
+
+    $externalUserId
+
+);
+
+
+/*
+ * ----------------------------------------------------------
+ * Пользователь не найден
+ * ----------------------------------------------------------
+ */
 
 if ($user === null) {
 
@@ -207,21 +356,47 @@ if ($user === null) {
 
         [
 
-            'status' => 'registration_required'
+            'status' =>
+                'registration_required'
 
         ]
 
     );
 
 }
-$profile = $profileRepository->findByUserId($user['id']);
-//error_log("profile: " . $profile);
+
+
+/*
+ * ----------------------------------------------------------
+ * Профиль пользователя
+ * ----------------------------------------------------------
+ */
+
+$profile =
+
+    $profileRepository->findByUserId(
+
+        (int)$user['id']
+
+    );
+
+
+/*
+ * ----------------------------------------------------------
+ * Профиль не настроен
+ * ----------------------------------------------------------
+ */
+
 if (
 
     empty($profile['email'])
+
     ||
+
     empty($profile['login'])
+
     ||
+
     empty($profile['imap_host'])
 
 ) {
@@ -234,39 +409,50 @@ if (
 
         [
 
-            'count' => 0,
+            'status' =>
+                'profile_not_configured',
 
-            'results' => [
+            'count' =>
+                0,
+
+            'results' =>
 
                 [
 
-                    'uid' => 0,
+                    [
 
-                    'header' => [
+                        'uid' => 0,
 
-                        'from'    => '',
+                        'header' =>
 
-                        'subject' => 'Профиль не настроен'
+                            [
 
-                    ],
+                                'from' =>
+                                    '',
 
-                    'summary' =>
+                                'subject' =>
+                                    'Профиль не настроен'
 
-                        "⚠ Почтовый профиль ещё не настроен.\n\n"
+                            ],
 
-                        . "Введите команду:\n"
+                        'summary' =>
 
-                        . "/setup"
+                            "⚠ Почтовый профиль ещё не настроен.\n\n"
+
+                            . "Введите команду:\n"
+
+                            . "/setup"
+
+                    ]
 
                 ]
-
-            ]
 
         ]
 
     );
 
 }
+
 
 /*
  * ----------------------------------------------------------
@@ -282,6 +468,7 @@ $mode =
 
     null;
 
+
 /*
  * ----------------------------------------------------------
  * Логируем запрос
@@ -295,6 +482,20 @@ $logger->info(
     'Pipeline request',
 
     [
+
+        'transport' =>
+
+            $transport,
+
+        'external_user_id' =>
+
+            $externalUserId,
+
+        'user_id' =>
+
+            $user['id']
+
+            ?? null,
 
         'client_id' =>
 
@@ -316,6 +517,7 @@ $logger->info(
 
 );
 
+
 /*
  * ----------------------------------------------------------
  * Запуск Pipeline
@@ -324,14 +526,16 @@ $logger->info(
 
 try {
 
-$pipeline =
+    $pipeline =
 
-    new Pipeline(
+        new Pipeline(
 
-        $config,
-        $user['id']
+            $config,
 
-    );
+            (int)$user['id']
+
+        );
+
 
     $results =
 
@@ -341,7 +545,10 @@ $pipeline =
 
         );
 
+
 }
+
+
 /*
  * ----------------------------------------------------------
  * Почтовый профиль отсутствует
@@ -352,7 +559,9 @@ catch (RuntimeException $e) {
 
     if (
 
-        $e->getMessage() === '__NO_PROFILE__'
+        $e->getMessage()
+        ===
+        '__NO_PROFILE__'
 
     ) {
 
@@ -364,7 +573,8 @@ catch (RuntimeException $e) {
 
             [
 
-                'status' => 'no_profile'
+                'status' =>
+                    'no_profile'
 
             ]
 
@@ -372,9 +582,17 @@ catch (RuntimeException $e) {
 
     }
 
+
     throw $e;
 
 }
+
+
+/*
+ * ----------------------------------------------------------
+ * Общая ошибка Pipeline
+ * ----------------------------------------------------------
+ */
 
 catch (Throwable $e) {
 
@@ -386,19 +604,43 @@ catch (Throwable $e) {
 
         [
 
-            'message' => $e->getMessage(),
+            'transport' =>
 
-            'file'    => $e->getFile(),
+                $transport,
 
-            'line'    => $e->getLine(),
+            'external_user_id' =>
 
-            'trace'   => $e->getTraceAsString()
+                $externalUserId,
+
+            'user_id' =>
+
+                $user['id']
+
+                ?? null,
+
+            'message' =>
+
+                $e->getMessage(),
+
+            'file' =>
+
+                $e->getFile(),
+
+            'line' =>
+
+                $e->getLine(),
+
+            'trace' =>
+
+                $e->getTraceAsString()
 
         ]
 
     );
 
+
     http_response_code(500);
+
 
     respond(
 
@@ -408,17 +650,21 @@ catch (Throwable $e) {
 
         [
 
-            'exception' => $e->getMessage(),
+            'exception' =>
+                $e->getMessage(),
 
-            'file'      => $e->getFile(),
+            'file' =>
+                $e->getFile(),
 
-            'line'      => $e->getLine()
+            'line' =>
+                $e->getLine()
 
         ]
 
     );
 
 }
+
 
 /*
  * ----------------------------------------------------------

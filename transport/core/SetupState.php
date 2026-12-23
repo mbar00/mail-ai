@@ -9,22 +9,29 @@ declare(strict_types=1);
  *
  * Хранит состояние мастера настройки профиля.
  *
- * Для каждого пользователя запоминается,
- * какое поле он сейчас вводит.
+ * Состояние изолировано одновременно по:
  *
- * Пример:
+ *     transport
+ *     external_user_id
  *
- * email
- * login
- * password
- * imap_host
- * port
- * ssl
- * folder
+ * Примеры ключей:
+ *
+ *     telegram:123456789
+ *     max:5194386
+ *
+ * Для каждого пользователя хранится поле,
+ * которое сейчас ожидается от него:
+ *
+ *     email
+ *     login
+ *     password
+ *     imap_host
+ *     imap_port
+ *     encryption
+ *     folder
  *
  * ----------------------------------------------------------
  */
-
 class SetupState
 {
     /**
@@ -37,22 +44,64 @@ class SetupState
      * Constructor
      * ----------------------------------------------------------
      */
-    public function __construct(string $file)
-    {
+    public function __construct(
+        string $file
+    ) {
         $this->file = $file;
 
-        if (!file_exists($file)) {
+        $directory = dirname($this->file);
+
+        /*
+         * Создаём каталог, если его ещё нет.
+         */
+        if (!is_dir($directory)) {
+
+            mkdir(
+                $directory,
+                0775,
+                true
+            );
+        }
+
+        /*
+         * Создаём файл состояния.
+         */
+        if (!is_file($this->file)) {
 
             file_put_contents(
-
-                $file,
-
-                json_encode([], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
-
+                $this->file,
+                '{}',
+                LOCK_EX
             );
-
         }
     }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Сформировать ключ состояния.
+     * ----------------------------------------------------------
+     *
+     * Формат:
+     *
+     *     transport:external_user_id
+     *
+     * ----------------------------------------------------------
+     */
+    private function key(
+        string $transport,
+        string $externalUserId
+    ): string {
+
+        return
+            strtolower(
+                trim($transport)
+            )
+            . ':'
+            .
+            trim($externalUserId);
+    }
+
 
     /**
      * ----------------------------------------------------------
@@ -61,22 +110,39 @@ class SetupState
      */
     private function load(): array
     {
-        $json = file_get_contents($this->file);
+        $json = file_get_contents(
+            $this->file
+        );
 
-        $data = json_decode($json ?: '[]', true);
+        if (
+            $json === false
+            ||
+            trim($json) === ''
+        ) {
+
+            return [];
+        }
+
+        $data = json_decode(
+            $json,
+            true
+        );
 
         return is_array($data)
             ? $data
             : [];
     }
 
+
     /**
      * ----------------------------------------------------------
      * Сохранить состояние.
      * ----------------------------------------------------------
      */
-    private function save(array $data): void
-    {
+    private function save(
+        array $data
+    ): void {
+
         file_put_contents(
 
             $this->file,
@@ -86,12 +152,18 @@ class SetupState
                 $data,
 
                 JSON_PRETTY_PRINT
-                | JSON_UNESCAPED_UNICODE
+                |
+                JSON_UNESCAPED_UNICODE
+                |
+                JSON_UNESCAPED_SLASHES
 
-            )
+            ),
+
+            LOCK_EX
 
         );
     }
+
 
     /**
      * ----------------------------------------------------------
@@ -99,20 +171,29 @@ class SetupState
      * ----------------------------------------------------------
      */
     public function begin(
-        int $userId,
+        string $transport,
+        string $externalUserId,
         string $field
-    ): void
-    {
+    ): void {
+
         $data = $this->load();
 
-        $data[$userId] = [
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        $data[$key] = [
 
             'field' => $field
 
         ];
 
-        $this->save($data);
+        $this->save(
+            $data
+        );
     }
+
 
     /**
      * ----------------------------------------------------------
@@ -120,28 +201,68 @@ class SetupState
      * ----------------------------------------------------------
      */
     public function waiting(
-        int $userId
-    ): bool
-    {
+        string $transport,
+        string $externalUserId
+    ): bool {
+
         $data = $this->load();
 
-        return isset($data[$userId]);
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return isset(
+            $data[$key]
+        );
     }
+
 
     /**
      * ----------------------------------------------------------
-     * Какое поле ожидается.
+     * Получить ожидаемое поле.
      * ----------------------------------------------------------
      */
     public function getField(
-        int $userId
-    ): ?string
-    {
+        string $transport,
+        string $externalUserId
+    ): ?string {
+
         $data = $this->load();
 
-        return $data[$userId]['field']
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return
+            $data[$key]['field']
             ?? null;
     }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Получить полное состояние пользователя.
+     * ----------------------------------------------------------
+     */
+    public function get(
+        string $transport,
+        string $externalUserId
+    ): ?array {
+
+        $data = $this->load();
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        return
+            $data[$key]
+            ?? null;
+    }
+
 
     /**
      * ----------------------------------------------------------
@@ -149,65 +270,178 @@ class SetupState
      * ----------------------------------------------------------
      */
     public function finish(
-        int $userId
-    ): void
-    {
-        $data = $this->load();
+        string $transport,
+        string $externalUserId
+    ): void {
 
-        unset($data[$userId]);
-
-        $this->save($data);
+        $this->clear(
+            $transport,
+            $externalUserId
+        );
     }
+
 
     /**
      * ----------------------------------------------------------
-     * Очистить состояние.
+     * Увеличить счётчик напоминаний об удалении сообщения.
+     * ----------------------------------------------------------
+     *
+     * Счётчик нужен, чтобы не блокировать пользователя
+     * навсегда, если сообщение удалить невозможно.
+     *
      * ----------------------------------------------------------
      */
-    public function clear(
-        int $userId
-    ): void
-    {
-        $this->finish($userId);
+    public function increaseDeleteReminders(
+        string $transport,
+        string $externalUserId
+    ): int {
+
+        $data = $this->load();
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        $current = (int)(
+            $data[$key]['delete_reminders']
+            ?? 0
+        );
+
+        $current++;
+
+        $data[$key]['delete_reminders'] =
+            $current;
+
+        $this->save(
+            $data
+        );
+
+        return $current;
     }
+
+
+	/**
+	 * ----------------------------------------------------------
+	 * Очистить состояние.
+	 * ----------------------------------------------------------
+	 */
+	public function clear(
+        string $transport,
+        string $externalUserId
+    ): void {
+
+        $data = $this->load();
+
+        $key = $this->key(
+            $transport,
+            $externalUserId
+        );
+
+        unset(
+            $data[$key]
+        );
+
+        $this->save(
+            $data
+        );
+    }
+
 
     /**
      * ----------------------------------------------------------
-     * Совместимость с новым Dispatcher.
+     * Установить поле.
+     * ----------------------------------------------------------
+     *
+     * Совместимость с существующим кодом.
+     *
      * ----------------------------------------------------------
      */
     public function set(
-        int $userId,
+        string $transport,
+        string $externalUserId,
         string $field
-    ): void
-    {
+    ): void {
 
         $this->begin(
-
-            $userId,
-
+            $transport,
+            $externalUserId,
             $field
-
         );
+    }
+public function getDeleteMessageId(
+    string $transport,
+    string $externalUserId
+): ?string {
 
+    $state = $this->get(
+        $transport,
+        $externalUserId
+    );
+
+    if (!is_array($state)) {
+
+        return null;
     }
 
-    /**
-     * ----------------------------------------------------------
-     * Вернуть состояние пользователя.
-     * ----------------------------------------------------------
-     */
-    public function get(
-        int $userId
-    ): ?array
-    {
+    $messageId =
+        $state['password_message_id']
+        ?? null;
 
-        $data = $this->load();
+    if ($messageId === null || $messageId === '') {
 
-        return $data[$userId] ?? null;
-
+        return null;
     }
 
+    return (string)$messageId;
+}
+	public function waitingForDelete(
+    string $transport,
+    string $externalUserId,
+    string $messageId
+): void {
 
+    $data = $this->load();
 
+    $key = $this->key(
+        $transport,
+        $externalUserId
+    );
+
+    $data[$key] = [
+
+        'field' =>
+            'password',
+
+        'waiting_delete' =>
+            true,
+
+        'password_message_id' =>
+            $messageId
+
+    ];
+
+    $this->save(
+        $data
+    );
+}
+	
+public function isWaitingForDelete(
+    string $transport,
+    string $externalUserId
+): bool {
+
+    $state = $this->get(
+        $transport,
+        $externalUserId
+    );
+
+    return
+        is_array($state)
+        &&
+        !empty(
+            $state['waiting_delete']
+        );
+}
+	
 }

@@ -99,6 +99,8 @@ class Database
                 ]
 
             );
+            $this->pdo->exec("SET NAMES utf8mb4");
+
 
             $this->logger->info(
 

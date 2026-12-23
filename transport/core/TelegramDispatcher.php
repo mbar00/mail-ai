@@ -211,20 +211,25 @@ $this->setupState = new SetupState(
 
 if (
 
-    strtolower($update->getText()) === '/cancel'
+    strtolower(trim($update->getText())) === '/cancel'
 
 ) {
 
-    $this->registrationState->clear(
-
-        $update->getUserId()
-
-    );
+$this->registrationState->clear(
+    'telegram',
+    (string)$update->getUserId()
+);
 
     /*
-     * В будущем здесь будут очищаться
-     * и другие машины состояний.
+     * Очищаем состояние мастера настройки профиля.
+     *
+     * Без этого пользователь остался бы
+     * в мастере после отмены операции.
      */
+    $this->setupState->clear(
+        'telegram',
+        (string)$update->getUserId()
+    );
 
     $this->telegram->sendMessage(
 
@@ -255,11 +260,10 @@ if (
 
         if (
 
-            $this->registrationState->waiting(
-
-                $update->getUserId()
-
-            )
+$this->registrationState->waiting(
+    'telegram',
+    (string)$update->getUserId()
+)
 
         ) {
 
@@ -276,11 +280,10 @@ if (
 		
 if (
 
-    $this->setupState->waiting(
-
-        $update->getUserId()
-
-    )
+$this->setupState->waiting(
+    'telegram',
+    (string)$update->getUserId()
+)
 
 ) {
 
@@ -300,19 +303,14 @@ if (
          * ------------------------------------------------------
          */
 
-        $auth =
-
-            $this->authentication->check(
-
-                $update->getUserId(),
-
-                $update->getUsername(),
-
-                $update->getFirstName(),
-
-                $update->getLastName()
-
-            );
+$auth =
+    $this->authentication->check(
+        'telegram',
+        (string)$update->getUserId(),
+        $update->getUsername(),
+        $update->getFirstName(),
+        $update->getLastName()
+    );
 
         /*
          * ------------------------------------------------------
@@ -332,11 +330,10 @@ if (
 
             ) {
 
-                $this->registrationState->begin(
-
-                    $update->getUserId()
-
-                );
+$this->registrationState->begin(
+    'telegram',
+    (string)$update->getUserId()
+);
 
                 $this->telegram->sendMessage(
 
@@ -595,12 +592,11 @@ private function commandSetupField(
 ): void
 {
 
-    $this->setupState->begin(
-
-        $update->getUserId(),
-        $field
-
-    );
+$this->setupState->begin(
+    'telegram',
+    (string)$update->getUserId(),
+    $field
+);
 
 $titles = [
 
@@ -696,7 +692,7 @@ private function commandSetupTest(
 
     $result = $this->profile->testConnection(
 
-        $update->getUserId()
+        (string)$update->getUserId()
 
     );
 
@@ -738,9 +734,9 @@ private function commandSetupClose(
     /*
      * Удаляем сообщение с клавиатурой.
      */
-error_log("P1");
-	error_log("CHAT=" . $update->getChatId());
-error_log("MSG=" . $update->getMessageId());
+/*error_log("P1");*/
+	/* CHAT и MSG в журнал не пишутся. */
+/* MSG в журнал не пишется. */
     $this->telegram->deleteMessage(
 
         $update->getChatId(),
@@ -748,8 +744,7 @@ error_log("MSG=" . $update->getMessageId());
         $update->getMessageId()
 
     );
-error_log("P2");
-}	
+}
 		
 	
 	
@@ -892,10 +887,12 @@ $this->telegram->sendMessage(
 
         $messages =
 
-$this->mail->execute(
-    $update->getUserId(),
-    $update->getArguments()
-);
+$messages =
+    $this->mail->execute(
+        'telegram',
+        (string)$update->getUserId(),
+        $update->getArguments()
+    );
 //error_log('TYPE = ' . gettype($messages));
 
 		
@@ -1065,7 +1062,6 @@ private function commandSetupProviderSelect(
     TelegramUpdate $update
 ): void
 {
-
     $map = [
 
         'setup:provider:gmail'   => 'gmail',
@@ -1096,14 +1092,26 @@ private function commandSetupProviderSelect(
     $provider = $map[$callback];
 
     /*
-     * Для "Другое" ничего автоматически не заполняем.
+     * ------------------------------------------------------
+     * ID пользователя передаём как externalUserId.
+     *
+     * ProfileClient ожидает строку, независимо от транспорта.
+     * ------------------------------------------------------
      */
+    $externalUserId =
+        (string)$update->getUserId();
 
+
+    /*
+     * ------------------------------------------------------
+     * Для "Другое" ничего автоматически не заполняем.
+     * ------------------------------------------------------
+     */
     if ($provider === 'custom') {
 
         $ok = $this->profile->updateField(
 
-            $update->getUserId(),
+            $externalUserId,
 
             'provider',
 
@@ -1140,10 +1148,12 @@ private function commandSetupProviderSelect(
 
     }
 
-    /*
-     * Получаем параметры выбранного провайдера.
-     */
 
+    /*
+     * ------------------------------------------------------
+     * Получаем параметры выбранного провайдера.
+     * ------------------------------------------------------
+     */
     $config = self::MAIL_PROVIDERS[$provider] ?? null;
 
     if ($config === null) {
@@ -1160,25 +1170,33 @@ private function commandSetupProviderSelect(
 
     }
 
-    /*
-     * Поля, которые автоматически записываются в профиль.
-     */
 
+    /*
+     * ------------------------------------------------------
+     * Поля, которые автоматически записываются в профиль.
+     * ------------------------------------------------------
+     */
     $fields = [
 
-        'provider'  => $provider,
-        'imap_host' => $config['host'],
-        'imap_port' => (string)$config['port'],
+        'provider'   => $provider,
+        'imap_host'  => $config['host'],
+        'imap_port'  => (string)$config['port'],
         'encryption' => $config['encryption'],
-        'folder'    => $config['folder']
+        'folder'     => $config['folder']
 
     ];
 
+
+    /*
+     * ------------------------------------------------------
+     * Сохраняем параметры провайдера.
+     * ------------------------------------------------------
+     */
     foreach ($fields as $field => $value) {
 
         $ok = $this->profile->updateField(
 
-            $update->getUserId(),
+            $externalUserId,
 
             $field,
 
@@ -1202,6 +1220,12 @@ private function commandSetupProviderSelect(
 
     }
 
+
+    /*
+     * ------------------------------------------------------
+     * Сообщаем об успешном выборе провайдера.
+     * ------------------------------------------------------
+     */
     $this->telegram->sendMessage(
 
         $update->getChatId(),
@@ -1211,12 +1235,16 @@ private function commandSetupProviderSelect(
 
     );
 
-    $this->commandSetup($update);
 
+    /*
+     * ------------------------------------------------------
+     * Возвращаемся в основное меню настройки.
+     * ------------------------------------------------------
+     */
+    $this->commandSetup(
+        $update
+    );
 }
-	
-	
-	
 	
     /**
      * ----------------------------------------------------------
@@ -1231,24 +1259,16 @@ private function commandSetupProviderSelect(
     ): void
     {
 
- $result =
-
+$result =
     $this->authentication->register(
-
-        $update->getUserId(),
-
+        'telegram',
+        (string)$update->getUserId(),
         $update->getUsername(),
-
         $update->getFirstName(),
-
         $update->getLastName(),
-
         trim(
-
             $update->getText()
-
         )
-
     );
 
 $this->telegram->deleteMessage(
@@ -1274,12 +1294,10 @@ if (
     )
 
 ) {
-
-    $this->registrationState->finish(
-
-        $update->getUserId()
-
-    );
+$this->registrationState->finish(
+    'telegram',
+    (string)$update->getUserId()
+);
 
     $this->telegram->sendMessage(
 
@@ -1323,11 +1341,10 @@ if (
 
 $attempts =
 
-    $this->registrationState->increaseAttempts(
-
-        $update->getUserId()
-
-    );
+$this->registrationState->increaseAttempts(
+    'telegram',
+    (string)$update->getUserId()
+);
 
 $maxAttempts =
 
@@ -1396,146 +1413,113 @@ $this->telegram->sendMessage(
 return;
 	
 }	
-
-	
 /*
  * ----------------------------------------------------------
  * processSetupInput
  * ----------------------------------------------------------
  */
-	
+
 private function processSetupInput(
     TelegramUpdate $update
 ): void
 {
-
     $state = $this->setupState->get(
-
-        $update->getUserId()
-
+        'telegram',
+        (string)$update->getUserId()
     );
 
     if ($state === null) {
 
         return;
-
     }
 
     $text = trim(
-
         $update->getText()
-
     );
 
     if ($text === '') {
 
         $this->telegram->sendMessage(
-
             $update->getChatId(),
-
             "Введите значение."
-
         );
 
         return;
-
     }
 
-    $field = $state['field'];
+    $field = $state['field'] ?? null;
+
+    if ($field === null || $field === '') {
+
+        $this->setupState->clear(
+            'telegram',
+            (string)$update->getUserId()
+        );
+
+        $this->telegram->sendMessage(
+            $update->getChatId(),
+            "❌ Состояние настройки повреждено. "
+            . "Запустите настройку заново через /setup."
+        );
+
+        return;
+    }
 
     /*
      * Сохраняем значение.
      */
-
     $ok = $this->profile->updateField(
+    (string)$update->getUserId(),
+    $field,
+    $text
+);
 
-        $update->getUserId(),
+    /*
+     * Пароль удаляем сразу после получения.
+     */
+    if ($field === 'password') {
 
-        $field,
+        $this->telegram->deleteMessage(
+            $update->getChatId(),
+            $update->getMessageId()
+        );
+    }
 
-        $text
-
-    );
-if ($field === 'password') {
-
-    $this->telegram->deleteMessage(
-
-        $update->getChatId(),
-
-        $update->getMessageId()
-
-    );
-
-}
     if (!$ok) {
 
         $this->telegram->sendMessage(
-
             $update->getChatId(),
-
             "❌ Не удалось сохранить значение."
-
         );
 
         return;
-
     }
 
     /*
-     * Очищаем ожидание ввода.
+     * Очищаем состояние ожидания.
      */
-
     $this->setupState->clear(
-
-        $update->getUserId()
-
+        'telegram',
+        (string)$update->getUserId()
     );
 
     /*
-     * Сообщаем пользователю.
+     * Сообщаем об успешном сохранении.
      */
-
     $this->telegram->sendMessage(
-
         $update->getChatId(),
-
         "✅ Поле успешно обновлено."
-
     );
 
     /*
      * Возвращаем меню настройки.
      */
-
     $this->commandSetup(
-
         $update
-
     );
+}
+	
 
-}		
-private function commandSetupEmail(
-    TelegramUpdate $update
-): void
-{
-
-    $this->setupState->set(
-
-        $update->getUserId(),
-
-        'email'
-
-    );
-
-    $this->telegram->sendMessage(
-
-        $update->getChatId(),
-
-        "Введите E-mail:"
-
-    );
-
-}		
 		
 public function deleteMessage(
     int $chatId,

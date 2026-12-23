@@ -38,15 +38,10 @@ $profileRepository = new ProfileRepository($database);
 $settingsRepository = new SettingsRepository($database);
 
 $authentication = new AuthenticationService(
-
     $userRepository,
-
     $profileRepository,
-
     $settingsRepository,
-
     $logger
-
 );
 
 /*
@@ -55,23 +50,15 @@ $authentication = new AuthenticationService(
  * ----------------------------------------------------------
  */
 
-function respond(
-    array $payload
-): void
+function respond(array $payload): void
 {
-
     echo json_encode(
-
         $payload,
-
-        JSON_UNESCAPED_UNICODE
-        |
+        JSON_UNESCAPED_UNICODE |
         JSON_UNESCAPED_SLASHES
-
     );
 
     exit;
-
 }
 
 /*
@@ -87,13 +74,9 @@ $request = json_decode($raw, true);
 if (!is_array($request)) {
 
     respond([
-
         'success' => false,
-
         'message' => 'Invalid JSON'
-
     ]);
-
 }
 
 /*
@@ -103,23 +86,51 @@ if (!is_array($request)) {
  */
 
 if (
-
     empty($request['token'])
-
     ||
-
     $request['token'] !== $config['transport']['token']
-
 ) {
 
     respond([
-
         'success' => false,
-
         'message' => 'Invalid token'
-
     ]);
+}
 
+/*
+ * ----------------------------------------------------------
+ * Transport
+ * ----------------------------------------------------------
+ */
+
+$transport = trim(
+    (string)($request['transport'] ?? '')
+);
+
+if ($transport === '') {
+
+    respond([
+        'success' => false,
+        'message' => 'transport required'
+    ]);
+}
+
+/*
+ * ----------------------------------------------------------
+ * External User ID
+ * ----------------------------------------------------------
+ */
+
+$externalUserId = trim(
+    (string)($request['external_user_id'] ?? '')
+);
+
+if ($externalUserId === '') {
+
+    respond([
+        'success' => false,
+        'message' => 'external_user_id required'
+    ]);
 }
 
 /*
@@ -131,40 +142,8 @@ if (
 $action =
 
     $request['action']
-
     ??
-
     'check';
-
-/*
- * ----------------------------------------------------------
- * telegram_id
- * ----------------------------------------------------------
- */
-
-$telegramId =
-
-    (int)(
-
-        $request['telegram_id']
-
-        ??
-
-        0
-
-    );
-
-if ($telegramId <= 0) {
-
-    respond([
-
-        'success' => false,
-
-        'message' => 'telegram_id required'
-
-    ]);
-
-}
 
 /*
  * ----------------------------------------------------------
@@ -172,62 +151,36 @@ if ($telegramId <= 0) {
  * ----------------------------------------------------------
  */
 
-if (
-
-    $action === 'register'
-
-) {
-
-    $result =
-
-        $authentication->register(
-
-            $telegramId,
-
-            (string)(
-
-                $request['telegram_username']
-
-                ??
-
-                ''
-
-            ),
-
-            (string)(
-
-                $request['first_name']
-
-                ??
-
-                ''
-
-            ),
-
-            (string)(
-
-                $request['last_name']
-
-                ??
-
-                ''
-
-            ),
-
-            (string)(
-
-                $request['password']
-
-                ??
-
-                ''
-
-            )
-
-        );
+if ($action === 'register') {
+/*
+$logger->info(
+    'auth',
+    'Registration payload before AuthenticationService',
+    [
+        'transport'         => $transport,
+        'external_user_id'  => $externalUserId,
+        'username'          => $request['username'] ?? null,
+        'first_name'        => $request['first_name'] ?? null,
+        'last_name'         => $request['last_name'] ?? null,
+        'first_name_hex'    => isset($request['first_name'])
+            ? bin2hex((string)$request['first_name'])
+            : null,
+        'last_name_hex'     => isset($request['last_name'])
+            ? bin2hex((string)$request['last_name'])
+            : null
+    ]
+);
+*/
+$result = $authentication->register(
+    $transport,
+    $externalUserId,
+    $request['username'] ?? null,
+    $request['first_name'] ?? null,
+    $request['last_name'] ?? null,
+    (string)($request['password'] ?? '')
+);
 
     respond($result);
-
 }
 
 /*
@@ -240,15 +193,13 @@ $user =
 
     $authentication->login(
 
-        $telegramId
+        $transport,
+
+        $externalUserId
 
     );
 
-if (
-
-    $user === null
-
-) {
+if ($user === null) {
 
     respond([
 
@@ -257,7 +208,6 @@ if (
         'status' => 'registration_required'
 
     ]);
-
 }
 
 /*
@@ -284,7 +234,9 @@ respond([
 
         $authentication->hasProfile(
 
-            $telegramId
+            $transport,
+
+            $externalUserId
 
         )
 

@@ -55,7 +55,8 @@ class MailCommander
  * ----------------------------------------------------------
  */
 public function execute(
-    int $telegramId,
+    string $transport,
+    string $externalUserId,
     array $arguments
 ): array
 {
@@ -66,13 +67,13 @@ public function execute(
         );
 
     $this->logger->info(
-
         'mail',
-
         'Mail command',
-
-        $mode
-
+        [
+            'transport'         => $transport,
+            'external_user_id'  => $externalUserId,
+            'mode'              => $mode
+        ]
     );
 
     /*
@@ -80,25 +81,19 @@ public function execute(
      */
 
     if (
-
-        $mode['mode']
-
-        ===
-
-        'invalid'
-
+        $mode['mode'] === 'invalid'
     ) {
 
         return [
-
             "Использование:\n\n"
             . "/mail\n"
             . "/mail 5\n"
             . "/mail 24h"
-
         ];
 
     }
+
+    
 
     /*
      * Формируем режим Pipeline.
@@ -148,10 +143,10 @@ public function execute(
         );
 
 $results = $pipeline->process(
-    $telegramId,
+    $transport,
+    $externalUserId,
     $pipelineMode
 );
-	
 	$this->logger->info(
 
     'mail',

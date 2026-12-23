@@ -3,9 +3,25 @@
 declare(strict_types=1);
 
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
 
 header('Content-Type: application/json; charset=UTF-8');
+
+/*
+ * ----------------------------------------------------------
+ * Корень проекта
+ * ----------------------------------------------------------
+ */
+
+if (!defined('PROJECT_ROOT')) {
+
+    define(
+        'PROJECT_ROOT',
+        dirname(__DIR__)
+    );
+
+}
 
 /*
  * ----------------------------------------------------------
@@ -193,8 +209,17 @@ $record = [
         $_SERVER['REMOTE_ADDR']
         ?? '',
 
+    /*
+     * Общий секрет в журнал не пишется.
+     */
+
     'data' =>
-        $data
+        array_diff_key(
+            $data,
+            [
+                'token' => 1
+            ]
+        )
 
 ];
 

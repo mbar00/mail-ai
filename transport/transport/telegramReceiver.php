@@ -3,16 +3,9 @@
 declare(strict_types=1);
 
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
-error_reporting(E_ALL);
-
-register_shutdown_function(function () {
-    $e = error_get_last();
-    if ($e) {
-        error_log(print_r($e, true));
-    }
-});
+ini_set('display_errors', '0');
+ini_set('log_errors', '1');
 
 header('Content-Type: application/json; charset=UTF-8');
 
@@ -49,13 +42,103 @@ $logger = new Logger($config);
 
 /*
  * ----------------------------------------------------------
+ * Проверка секрета webhook Telegram.
+ * ----------------------------------------------------------
+ *
+ * Секрет задаётся при регистрации webhook:
+ *
+ *     secret_token=<значение>
+ *
+ * и передаётся Telegram в заголовке
+ *
+ *     X-Telegram-Bot-Api-Secret-Token
+ *
+ * Без проверки любой, кто знает адрес webhook-endpoint,
+ * может выполнять команды от имени пользователя.
+ * ----------------------------------------------------------
+ */
+
+$expectedSecret = '';
+
+if (
+    isset($config['telegram']['secret_token'])
+    &&
+    is_string($config['telegram']['secret_token'])
+) {
+
+    $expectedSecret = trim(
+        $config['telegram']['secret_token']
+    );
+
+}
+
+$isPlaceholder = $expectedSecret === ''
+    ||
+    $expectedSecret === '***'
+    ||
+    strlen($expectedSecret) < 5;
+
+$providedSecret = '';
+
+if (isset($_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'])) {
+
+    $providedSecret = (string)$_SERVER['HTTP_X_TELEGRAM_BOT_API_SECRET_TOKEN'];
+
+}
+
+if ($isPlaceholder) {
+
+    $logger->error(
+        'telegram',
+        'Webhook secret token is not configured: incoming requests are rejected',
+        [
+            'hint' => 'Set telegram.secret_token in config.php and use the same value in the webhook registration URL (secret_token=...)'
+        ]
+    );
+
+    http_response_code(403);
+
+    echo json_encode(
+        [
+            'success' => false,
+            'message' => 'Webhook secret token is not configured'
+        ],
+        JSON_UNESCAPED_UNICODE
+    );
+
+    exit;
+
+}
+
+if (!hash_equals($expectedSecret, $providedSecret)) {
+
+    $logger->warning(
+        'telegram',
+        'Webhook secret token mismatch: request rejected'
+    );
+
+    http_response_code(403);
+
+    echo json_encode(
+        [
+            'success' => false,
+            'message' => 'Invalid webhook secret token'
+        ],
+        JSON_UNESCAPED_UNICODE
+    );
+
+    exit;
+
+}
+
+/*
+ * ----------------------------------------------------------
  * Получаем JSON
  * ----------------------------------------------------------
  */
 
 $json = file_get_contents('php://input');
-//error_log("R1");
-//error_log("TG START");
+
 if ($json === false) {
 
     http_response_code(400);
@@ -149,8 +232,11 @@ if (isDuplicateTelegramUpdate($update->getUpdateId())) {
         'Duplicate update ignored',
         [
             'update_id' => $update->getUpdateId(),
-            'chat_id'   => $update->getChatId(),
-            'text'      => $update->getText()
+            'chat_id'   => $update->getChatId()
+            /*
+             * Текст сообщения не пишется:
+             * в нём могут быть пароли.
+             */
         ]
     );
 
@@ -163,8 +249,11 @@ $logger->info(
     'Telegram update accepted',
     [
         'update_id' => $update->getUpdateId(),
-        'chat_id'   => $update->getChatId(),
-        'text'      => $update->getText()
+        'chat_id'   => $update->getChatId()
+        /*
+         * Текст сообщения не пишется:
+         * в нём могут быть пароли.
+         */
     ]
 );
 

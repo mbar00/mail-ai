@@ -9,26 +9,24 @@ declare(strict_types=1);
  *
  * Авторизация пользователей Mail AI.
  *
- * Правила:
+ * Идентичность пользователя определяется парой:
  *
- * 1. Если Telegram ID найден —
- *    пользователь считается авторизованным.
+ *     transport
+ *     externalUserId
  *
- * 2. Если Telegram ID отсутствует —
- *    требуется регистрационный пароль.
+ * Например:
  *
- * 3. master_password
- *      -> создаёт администратора
+ *     telegram + 1806645443
+ *     max      + 5194386
  *
- * 4. user_password
- *      -> создаёт обычного пользователя
+ * Один пользователь Mail AI может иметь несколько
+ * идентичностей в разных транспортных системах.
  *
  * ----------------------------------------------------------
  */
 
 class AuthenticationService
 {
-
     private UserRepository $users;
 
     private ProfileRepository $profiles;
@@ -37,14 +35,18 @@ class AuthenticationService
 
     private Logger $logger;
 
+
+    /**
+     * ----------------------------------------------------------
+     * Constructor
+     * ----------------------------------------------------------
+     */
     public function __construct(
         UserRepository $users,
         ProfileRepository $profiles,
         SettingsRepository $settings,
         Logger $logger
-    )
-    {
-
+    ) {
         $this->users = $users;
 
         $this->profiles = $profiles;
@@ -52,147 +54,132 @@ class AuthenticationService
         $this->settings = $settings;
 
         $this->logger = $logger;
-
     }
-
-public function login(
-    int $telegramId
-): ?array
-{
-
-    $user =
-
-        $this->users->findByTelegramId(
-
-            $telegramId
-
-        );
-
-    if (
-
-        $user === null
-
-    ) {
-
-        return null;
-
-    }
-
-    if (
-
-        !(bool)$user['is_enabled']
-
-    ) {
-
-        return null;
-
-    }
-
-    return $user;
-
-}
-public function getActiveProfile(
-    int $telegramId
-): ?array
-{
-
-    $user =
-
-        $this->login(
-
-            $telegramId
-
-        );
-
-    if (
-
-        $user === null
-
-    ) {
-
-        return null;
-
-    }
-
-    return
-
-        $this->profiles->findActiveByUserId(
-
-            (int)$user['id']
-
-        );
-
-}
-public function isRegistered(
-    int $telegramId
-): bool
-{
-
-    return
-
-        $this->login(
-
-            $telegramId
-
-        ) !== null;
-
-}
-public function needProfile(
-    int $telegramId
-): bool
-{
-
-    return
-
-        $this->getActiveProfile(
-
-            $telegramId
-
-        ) === null;
-
-}
-
-public function changeUserRegistrationPassword(
-    string $newPassword
-): void
-{
-
-    $this->settings->set(
-
-        'user_password_hash',
-
-        password_hash(
-
-            $newPassword,
-
-            PASSWORD_DEFAULT
-
-        )
-
-    );
-
-}
 
 
     /**
      * ----------------------------------------------------------
-     * Пользователь уже существует?
+     * Найти и авторизовать пользователя.
+     * ----------------------------------------------------------
+     *
+     * Возвращает пользователя, если:
+     *
+     * 1. identity существует;
+     * 2. пользователь включён.
+     *
+     * Иначе возвращает null.
+     * ----------------------------------------------------------
+     */
+    public function login(
+        string $transport,
+        string $externalUserId
+    ): ?array {
+        $user = $this->users->findByIdentity(
+            $transport,
+            $externalUserId
+        );
+
+        if ($user === null) {
+            return null;
+        }
+
+        if (!(bool)$user['is_enabled']) {
+            return null;
+        }
+
+        return $user;
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Получить активный профиль пользователя.
+     * ----------------------------------------------------------
+     */
+    public function getActiveProfile(
+        string $transport,
+        string $externalUserId
+    ): ?array {
+        $user = $this->login(
+            $transport,
+            $externalUserId
+        );
+
+        if ($user === null) {
+            return null;
+        }
+
+        return $this->profiles->findActiveByUserId(
+            (int)$user['id']
+        );
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Пользователь зарегистрирован?
+     * ----------------------------------------------------------
+     */
+    public function isRegistered(
+        string $transport,
+        string $externalUserId
+    ): bool {
+        return $this->login(
+            $transport,
+            $externalUserId
+        ) !== null;
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Требуется настройка профиля?
+     * ----------------------------------------------------------
+     */
+    public function needProfile(
+        string $transport,
+        string $externalUserId
+    ): bool {
+        return $this->getActiveProfile(
+            $transport,
+            $externalUserId
+        ) === null;
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Изменить пароль регистрации пользователей.
+     * ----------------------------------------------------------
+     */
+    public function changeUserRegistrationPassword(
+        string $newPassword
+    ): void {
+        $this->settings->set(
+            'user_password_hash',
+            password_hash(
+                $newPassword,
+                PASSWORD_DEFAULT
+            )
+        );
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Пользователь существует?
      * ----------------------------------------------------------
      */
     public function exists(
-        int $telegramId
-    ): bool
-    {
-
-        return
-
-            $this->users->findByTelegramId(
-
-                $telegramId
-
-            ) !== null;
-
+        string $transport,
+        string $externalUserId
+    ): bool {
+        return $this->users->findByIdentity(
+            $transport,
+            $externalUserId
+        ) !== null;
     }
+
 
     /**
      * ----------------------------------------------------------
@@ -200,406 +187,314 @@ public function changeUserRegistrationPassword(
      * ----------------------------------------------------------
      */
     public function getUser(
-        int $telegramId
-    ): ?array
-    {
-
-        return
-
-            $this->users->findByTelegramId(
-
-                $telegramId
-
-            );
-
+        string $transport,
+        string $externalUserId
+    ): ?array {
+        return $this->users->findByIdentity(
+            $transport,
+            $externalUserId
+        );
     }
+
 
     /**
      * ----------------------------------------------------------
-     * Проверка роли.
+     * Проверка роли администратора.
      * ----------------------------------------------------------
      */
     public function isAdmin(
-        int $telegramId
-    ): bool
-    {
+        string $transport,
+        string $externalUserId
+    ): bool {
+        $user = $this->getUser(
+            $transport,
+            $externalUserId
+        );
 
-        $user =
-
-            $this->getUser(
-
-                $telegramId
-
-            );
-
-        if (
-
-            $user === null
-
-        ) {
-
+        if ($user === null) {
             return false;
-
         }
 
-        return
-
-            ($user['role'] ?? '') === 'admin';
-
+        return ($user['role'] ?? '') === 'admin';
     }
+
 
     /**
      * ----------------------------------------------------------
-     * Есть ли почтовый профиль.
+     * Есть ли почтовый профиль?
      * ----------------------------------------------------------
      */
     public function hasProfile(
-        int $telegramId
-    ): bool
-    {
+        string $transport,
+        string $externalUserId
+    ): bool {
+        $user = $this->getUser(
+            $transport,
+            $externalUserId
+        );
 
-        $user =
-
-            $this->getUser(
-
-                $telegramId
-
-            );
-
-        if (
-
-            $user === null
-
-        ) {
-
+        if ($user === null) {
             return false;
-
         }
 
-        return
-
-            $this->profiles->findByUserId(
-
-                (int)$user['id']
-
-            ) !== null;
-
+        return $this->profiles->findByUserId(
+            (int)$user['id']
+        ) !== null;
     }
 
-/**
- * ----------------------------------------------------------
- * Авторизация.
- *
- * Если пользователь существует и включен —
- * возвращает его данные.
- * ----------------------------------------------------------
- */
 
-
-/**
- * ----------------------------------------------------------
- * Требуется регистрация?
- * ----------------------------------------------------------
- */
-public function requireRegistration(
-    int $telegramId
-): bool
-{
-
-    return
-
-        $this->login($telegramId)
-
-        === null;
-
-}
+    /**
+     * ----------------------------------------------------------
+     * Требуется регистрация?
+     * ----------------------------------------------------------
+     */
+    public function requireRegistration(
+        string $transport,
+        string $externalUserId
+    ): bool {
+        return $this->login(
+            $transport,
+            $externalUserId
+        ) === null;
+    }
 
 
     /**
      * ----------------------------------------------------------
      * Регистрация пользователя.
+     * ----------------------------------------------------------
      *
-     * Возвращает:
+     * Создаёт:
      *
-     * success
-     * role
-     * message
+     * 1. запись в mai_users;
+     * 2. идентичность в mai_user_identities;
+     * 3. Default mail profile.
      *
      * ----------------------------------------------------------
      */
     public function register(
-        int $telegramId,
-        string $telegramUsername,
+        string $transport,
+        string $externalUserId,
+        string $username,
         string $firstName,
         string $lastName,
         string $password
-    ): array
-    {
-
+    ): array {
         /*
-         * Уже зарегистрирован.
+         * ------------------------------------------------------
+         * Уже зарегистрирован?
+         * ------------------------------------------------------
          */
 
         if (
-
             $this->exists(
-
-                $telegramId
-
+                $transport,
+                $externalUserId
             )
-
         ) {
-
             return [
-
                 'success' => false,
-
                 'message' => 'Пользователь уже зарегистрирован.'
-
             ];
-
         }
 
+
         /*
+         * ------------------------------------------------------
          * Проверяем master password.
+         * ------------------------------------------------------
          */
 
-        $masterHash =
-
-            $this->settings->get(
-
-                'master_password_hash'
-
-            );
+        $masterHash = $this->settings->get(
+            'master_password_hash'
+        );
 
         if (
-
             !empty($masterHash)
-
             &&
-
             password_verify(
-
                 $password,
-
                 $masterHash
-
             )
-
         ) {
-
-$id = $this->users->create(
-
-    $telegramId,
-    $telegramUsername,
+$userId = $this->users->createUser(
+    $transport,
+    $externalUserId,
+    $username,
     $firstName,
     $lastName,
     'admin'
-
 );
 
-$this->profiles->create([
+            $this->users->addIdentity(
+                $userId,
+                $transport,
+                $externalUserId,
+                $username,
+                $firstName,
+                $lastName
+            );
 
-    'user_id'      => $id,
-    'profile_name' => 'Default',
-    'provider'     => null,
-    'imap_host'    => '',
-    'imap_port'    => 993,
-    'encryption'   => 'ssl',
-    'folder'       => 'INBOX',
-    'email'        => '',
-    'login'        => '',
-    'password'     => '',
-    'is_default'   => 1
+            $this->profiles->create([
+                'user_id'      => $userId,
+                'profile_name' => 'Default',
+                'provider'     => null,
+                'imap_host'    => '',
+                'imap_port'    => 993,
+                'encryption'   => 'ssl',
+                'folder'       => 'INBOX',
+                'email'        => '',
+                'login'        => '',
+                'password'     => '',
+                'is_default'   => 1
+            ]);
 
-]);
-
-$user =
-
-    $this->users->findById($id);
-
-    
             $this->logger->info(
-
                 'auth',
-
                 'Administrator registered',
-
                 [
-
-                    'telegram_id' => $telegramId,
-
-                    'user_id' => $id
-
+                    'transport'        => $transport,
+                    'external_user_id' => $externalUserId,
+                    'user_id'          => $userId
                 ]
-
             );
 
             return [
-
                 'success' => true,
-
-                'role' => 'admin',
-
+                'role'    => 'admin',
                 'message' => 'Администратор зарегистрирован.'
-
             ];
-
         }
 
+
         /*
+         * ------------------------------------------------------
          * Проверяем user password.
+         * ------------------------------------------------------
          */
 
-        $userHash =
-
-            $this->settings->get(
-
-                'user_password_hash'
-
-            );
+        $userHash = $this->settings->get(
+            'user_password_hash'
+        );
 
         if (
-
             !empty($userHash)
-
             &&
-
             password_verify(
-
                 $password,
-
                 $userHash
-
             )
-
         ) {
-
-$id = $this->users->create(
-
-    $telegramId,
-    $telegramUsername,
+$userId = $this->users->createUser(
+    $transport,
+    $externalUserId,
+    $username,
     $firstName,
     $lastName,
     'user'
-
 );
-$this->profiles->create([
 
-    'user_id'      => $id,
-    'profile_name' => 'Default',
-    'provider'     => null,
-    'imap_host'    => '',
-    'imap_port'    => 993,
-    'encryption'   => 'ssl',
-    'folder'       => 'INBOX',
-    'email'        => '',
-    'login'        => '',
-    'password'     => '',
-    'is_default'   => 1
+            $this->users->addIdentity(
+                $userId,
+                $transport,
+                $externalUserId,
+                $username,
+                $firstName,
+                $lastName
+            );
 
-]);
+            $this->profiles->create([
+                'user_id'      => $userId,
+                'profile_name' => 'Default',
+                'provider'     => null,
+                'imap_host'    => '',
+                'imap_port'    => 993,
+                'encryption'   => 'ssl',
+                'folder'       => 'INBOX',
+                'email'        => '',
+                'login'        => '',
+                'password'     => '',
+                'is_default'   => 1
+            ]);
 
             $this->logger->info(
-
                 'auth',
-
                 'User registered',
-
                 [
-
-                    'telegram_id' => $telegramId,
-
-                    'user_id' => $id
-
+                    'transport'        => $transport,
+                    'external_user_id' => $externalUserId,
+                    'user_id'          => $userId
                 ]
-
             );
 
             return [
-
                 'success' => true,
-
-                'role' => 'user',
-
+                'role'    => 'user',
                 'message' => 'Пользователь зарегистрирован.'
-
             ];
-
         }
 
+
         /*
+         * ------------------------------------------------------
          * Неверный пароль.
+         * ------------------------------------------------------
          */
 
         $this->logger->warning(
-
             'auth',
-
             'Registration rejected',
-
             [
-
-                'telegram_id' => $telegramId,
-
-                'username' => $telegramUsername
-
+                'transport'        => $transport,
+                'external_user_id' => $externalUserId,
+                'username'         => $username
             ]
-
         );
 
         return [
-
             'success' => false,
-
             'message' => 'Неверный регистрационный пароль.'
-
         ];
-
     }
 
-/**
- * ----------------------------------------------------------
- * Проверка пользователя.
- * ----------------------------------------------------------
- */
-public function authenticate(
-    int $telegramId
-): array
-{
 
-    $user = $this->users->findByTelegramId($telegramId);
+    /**
+     * ----------------------------------------------------------
+     * Авторизация.
+     * ----------------------------------------------------------
+     *
+     * Возвращает:
+     *
+     * status = ok
+     * status = registration_required
+     * status = disabled
+     *
+     * ----------------------------------------------------------
+     */
+    public function authenticate(
+        string $transport,
+        string $externalUserId
+    ): array {
+        $user = $this->users->findByIdentity(
+            $transport,
+            $externalUserId
+        );
 
-    if ($user === null) {
+        if ($user === null) {
+            return [
+                'status' => 'registration_required'
+            ];
+        }
+
+        if (!(bool)$user['is_enabled']) {
+            return [
+                'status' => 'disabled'
+            ];
+        }
 
         return [
-
-            'status' => 'registration_required'
-
+            'status' => 'ok',
+            'user'   => $user
         ];
-
     }
-
-    if (!(bool)$user['is_enabled']) {
-
-        return [
-
-            'status' => 'disabled'
-
-        ];
-
-    }
-
-    return [
-
-        'status' => 'ok',
-
-        'user'   => $user
-
-    ];
-
-}
-
-
-
 }

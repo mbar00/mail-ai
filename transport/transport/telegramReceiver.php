@@ -35,6 +35,7 @@ require_once PROJECT_ROOT . '/core/Logger.php';
 require_once PROJECT_ROOT . '/core/TelegramUpdate.php';
 require_once PROJECT_ROOT . '/core/TelegramApi.php';
 require_once PROJECT_ROOT . '/core/TelegramDispatcher.php';
+require_once PROJECT_ROOT . '/core/TelegramUpdateDeduplicator.php';
 require_once PROJECT_ROOT . '/core/MailCommander.php';
 
 
@@ -137,6 +138,40 @@ if (!hash_equals($expectedSecret, $providedSecret)) {
  * ----------------------------------------------------------
  */
 
+/*
+ * ----------------------------------------------------------
+ * Ограничение размера тела запроса
+ * ----------------------------------------------------------
+ *
+ * Без ограничения крупный POST расходует память
+ * и время обработки webhook.
+ * ----------------------------------------------------------
+ */
+
+$maxBodySize = 1048576;
+
+if (
+    isset($_SERVER['CONTENT_LENGTH'])
+    &&
+    ctype_digit((string)$_SERVER['CONTENT_LENGTH'])
+    &&
+    (int)$_SERVER['CONTENT_LENGTH'] > $maxBodySize
+) {
+
+    http_response_code(413);
+
+    echo json_encode(
+        [
+            'success' => false,
+            'message' => 'Request body is too large'
+        ],
+        JSON_UNESCAPED_UNICODE
+    );
+
+    exit;
+
+}
+
 $json = file_get_contents('php://input');
 
 if ($json === false) {
@@ -220,16 +255,219 @@ if (!is_array($data)) {
 $update = new TelegramUpdate($data);
 
 /*
- * Защита от повторной доставки Telegram.
+ * ----------------------------------------------------------
+ * Дедупликатор апдейтов Telegram
+ * ----------------------------------------------------------
  *
- * Если Telegram повторно прислал тот же update_id,
- * не запускаем Pipeline/AI второй раз.
+ * Файл состояния вынесен за пределы каталога сайта:
+ * transport/transport — это корень веб-сервера,
+ * а каталог cache — рядом с ним.
+ * ----------------------------------------------------------
  */
-if (isDuplicateTelegramUpdate($update->getUpdateId())) {
 
-    $logger->warning(
+$webhookTtl = 86400;
+
+if (
+    isset($config['telegram']['webhook_ttl'])
+    &&
+    is_numeric($config['telegram']['webhook_ttl'])
+    &&
+    (int)$config['telegram']['webhook_ttl'] > 0
+) {
+
+    $webhookTtl = (int)$config['telegram']['webhook_ttl'];
+
+}
+
+
+$deduplicator = new TelegramUpdateDeduplicator(
+    PROJECT_ROOT . '/cache/telegram_updates.json',
+    $webhookTtl
+);
+
+/*
+ * ----------------------------------------------------------
+ * Проверка списка разрешённых пользователей
+ * ----------------------------------------------------------
+ *
+ * Список telegram.allowed_users используется как белый список.
+ * Если список задан и пользователя в нём нет — запрос
+ * отклоняется без ответа в чат.
+ *
+ * Сравнение выполняется по username (без символа @)
+ * и по идентификатору пользователя.
+ * ----------------------------------------------------------
+ */
+
+$allowedUsers = $config['telegram']['allowed_users'] ?? [];
+
+if (is_array($allowedUsers) && $allowedUsers !== []) {
+
+    $currentUser = trim(
+        (string)(
+            $update->getUsername()
+            ?? ''
+        )
+    );
+
+    $currentUserId = trim(
+        (string)(
+            $update->getUserId()
+            ?? ''
+        )
+    );
+
+    $normalized = [];
+
+    foreach ($allowedUsers as $allowed) {
+
+        $allowed = trim(
+            (string)$allowed
+        );
+
+        if ($allowed === '') {
+
+            continue;
+
+        }
+
+        $normalized[] = ltrim(
+            $allowed,
+            '@'
+        );
+
+    }
+
+    $isAllowed = in_array(
+        $currentUser,
+        $normalized,
+        true
+    )
+        || in_array(
+            $currentUserId,
+            $normalized,
+            true
+        );
+
+    if (!$isAllowed) {
+
+        $logger->warning(
+            'telegram',
+            'Update rejected: user is not in allowed_users',
+            [
+                'update_id' => $update->getUpdateId(),
+                'chat_id'   => $update->getChatId()
+            ]
+        );
+
+        http_response_code(403);
+
+        echo json_encode(
+            [
+                'success' => false,
+                'message' => 'Access denied'
+            ],
+            JSON_UNESCAPED_UNICODE
+        );
+
+        exit;
+
+    }
+
+}
+
+
+/*
+ * ----------------------------------------------------------
+ * Защита от повторной доставки Telegram
+ * ----------------------------------------------------------
+ *
+ * Telegram повторяет доставку webhook, если бот не ответил
+ * успешным кодом. Апдейт сначала «захватывается» и только
+ * после успешной обработки помечается как выполненный.
+ *
+ * При ошибке обработки апдейт освобождается, поэтому повтор
+ * Telegram приводит к повторной обработке, а не к потере
+ * команды.
+ * ----------------------------------------------------------
+ */
+
+$updateId =
+    (string)$update->getUpdateId();
+
+$claimed = false;
+
+try {
+
+    $state =
+        $deduplicator->claim(
+            $updateId
+        );
+
+
+    if (
+        $state ===
+        TelegramUpdateDeduplicator::STATE_DONE
+    ) {
+
+        $logger->info(
+            'telegram',
+            'Duplicate update ignored',
+            [
+                'update_id' => $update->getUpdateId(),
+                'chat_id'   => $update->getChatId()
+            ]
+        );
+
+        /*
+         * Telegram получает успешный HTTP-ответ,
+         * но обработка второй раз не запускается.
+         */
+
+        echo json_encode(
+            [
+                'success' => true,
+                'duplicate' => true
+            ],
+            JSON_UNESCAPED_UNICODE
+        );
+
+        exit;
+
+    }
+
+
+    if (
+        $state ===
+        TelegramUpdateDeduplicator::STATE_BUSY
+    ) {
+
+        /*
+         * Такой же апдейт уже обрабатывается другим запросом.
+         * Отвечаем ошибкой, чтобы Telegram повторил доставку.
+         */
+
+        http_response_code(503);
+
+        echo json_encode(
+            [
+                'success' => false,
+                'message' => 'Update is being processed'
+            ],
+            JSON_UNESCAPED_UNICODE
+        );
+
+        exit;
+
+    }
+
+
+    $claimed = true;
+
+
+    $logger->info(
         'telegram',
-        'Duplicate update ignored',
+        'Telegram update accepted',
         [
             'update_id' => $update->getUpdateId(),
             'chat_id'   => $update->getChatId()
@@ -240,141 +478,71 @@ if (isDuplicateTelegramUpdate($update->getUpdateId())) {
         ]
     );
 
-    http_response_code(200);
-    exit;
-}
 
-$logger->info(
-    'telegram',
-    'Telegram update accepted',
-    [
-        'update_id' => $update->getUpdateId(),
-        'chat_id'   => $update->getChatId()
-        /*
-         * Текст сообщения не пишется:
-         * в нём могут быть пароли.
-         */
-    ]
-);
+    $telegram = new TelegramApi($config);
 
-$telegram = new TelegramApi($config);
-
-$dispatcher = new TelegramDispatcher(
-    $config,
-    $telegram
-);
-
-$dispatcher->dispatch($update);
-
-/*
- * ----------------------------------------------------------
- * Пока никакой обработки.
- *
- * Следующим этапом здесь появится:
- *
- * TelegramDispatcher
- *
- * который будет обрабатывать команды
- * (/start, /help, /ping и т.д.)
- * ----------------------------------------------------------
- */
-
-echo json_encode(
-
-    [
-
-        'success' => true
-
-    ],
-
-    JSON_UNESCAPED_UNICODE
-
-);
-
-function isDuplicateTelegramUpdate(int $updateId): bool
-{
-    $file = __DIR__ . '/cache/telegram_updates.json';
-
-    $dir = dirname($file);
-
-    if (!is_dir($dir)) {
-        mkdir($dir, 0755, true);
-    }
-
-    $handle = fopen($file, 'c+');
-
-    if ($handle === false) {
-        /*
-         * Если cache недоступен, НЕ блокируем обработку.
-         * Иначе проблема с файловой системой остановит бота.
-         */
-        return false;
-    }
-
-    flock($handle, LOCK_EX);
-
-    $content = stream_get_contents($handle);
-
-    $updates = [];
-
-    if ($content !== false && trim($content) !== '') {
-        $data = json_decode($content, true);
-
-        if (is_array($data)) {
-            $updates = $data;
-        }
-    }
-
-    /*
-     * Уже видели этот update_id?
-     */
-    if (isset($updates[(string)$updateId])) {
-
-        flock($handle, LOCK_UN);
-        fclose($handle);
-
-        return true;
-    }
-
-    /*
-     * Запоминаем СРАЗУ.
-     */
-    $updates[(string)$updateId] = time();
-
-    /*
-     * Ограничиваем размер журнала.
-     */
-    if (count($updates) > 100) {
-        asort($updates);
-
-        $updates = array_slice(
-            $updates,
-            -100,
-            null,
-            true
-        );
-    }
-
-    /*
-     * Перезаписываем файл.
-     */
-    ftruncate($handle, 0);
-    rewind($handle);
-
-    fwrite(
-        $handle,
-        json_encode(
-            $updates,
-            JSON_PRETTY_PRINT |
-            JSON_UNESCAPED_UNICODE |
-            JSON_UNESCAPED_SLASHES
-        )
+    $dispatcher = new TelegramDispatcher(
+        $config,
+        $telegram
     );
 
-    fflush($handle);
+    $dispatcher->dispatch($update);
 
-    flock($handle, LOCK_UN);
-    fclose($handle);
 
-    return false;
+    /*
+     * Обработка завершена успешно — апдейт помечается
+     * как выполненный, повторная доставка будет отброшена.
+     */
+
+    $deduplicator->markDone(
+        $updateId
+    );
+
+} catch (Throwable $e) {
+
+    /*
+     * Обработка не удалась — освобождаем апдейт,
+     * чтобы повторная доставка обработала его заново.
+     */
+
+    if ($claimed) {
+
+        $deduplicator->release(
+            $updateId
+        );
+
+    }
+
+
+    $logger->error(
+        'telegram',
+        'Telegram update processing error',
+        [
+            'error' => $e->getMessage(),
+            'file'  => $e->getFile(),
+            'line'  => $e->getLine()
+        ]
+    );
+
+
+    http_response_code(500);
+
+    echo json_encode(
+        [
+            'success' => false,
+            'message' => 'Processing error'
+        ],
+        JSON_UNESCAPED_UNICODE
+    );
+
+    exit;
+
 }
+
+
+echo json_encode(
+    [
+        'success' => true
+    ],
+    JSON_UNESCAPED_UNICODE
+);

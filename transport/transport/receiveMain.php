@@ -157,9 +157,10 @@ if (
 
 if (
 
-    $data['token'] !==
-
-    $config['transport']['token']
+    !hash_equals(
+        (string)$config['transport']['token'],
+        (string)$data['token']
+    )
 
 ) {
 

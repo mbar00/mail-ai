@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/UserSecretStore.php';
+
 /**
  * ----------------------------------------------------------
  * AuthenticationClient
@@ -37,6 +39,13 @@ class AuthenticationClient
 
     /**
      * ----------------------------------------------------------
+     * Хранилище персональных секретов пользователей.
+     * ----------------------------------------------------------
+     */
+    private UserSecretStore $secrets;
+
+    /**
+     * ----------------------------------------------------------
      * Constructor.
      * ----------------------------------------------------------
      */
@@ -55,6 +64,41 @@ class AuthenticationClient
 
         $this->token =
             $config['transport']['token'];
+
+        $this->secrets =
+            new UserSecretStore(
+                $this->secretsFile()
+            );
+
+    }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Файл хранилища персональных секретов.
+     * ----------------------------------------------------------
+     */
+    private function secretsFile(): string
+    {
+
+        $file =
+            (string)(
+                $this->config['profile']['secrets_file']
+                ?? ''
+            );
+
+        if ($file !== '') {
+
+            return $file;
+
+        }
+
+        $root =
+            defined('PROJECT_ROOT')
+                ? PROJECT_ROOT
+                : dirname(__DIR__);
+
+        return $root . '/cache/user_secrets.json';
 
     }
 
@@ -89,7 +133,18 @@ public function check(
 
     ];
 
-    return $this->request($payload);
+    $result =
+        $this->request(
+            $payload
+        );
+
+    $this->rememberUserSecret(
+        $result,
+        $transport,
+        $externalUserId
+    );
+
+    return $result;
 }
 
 
@@ -142,10 +197,52 @@ public function register(
 
     ];
 
-    return $this->request(
-        $payload
+    $result =
+        $this->request(
+            $payload
+        );
+
+    $this->rememberUserSecret(
+        $result,
+        $transport,
+        $externalUserId
     );
+
+    return $result;
 }
+
+
+    /**
+     * ----------------------------------------------------------
+     * Сохранить выданный серверной частью секрет.
+     * ----------------------------------------------------------
+     */
+    private function rememberUserSecret(
+        array $result,
+        string $transport,
+        string $externalUserId
+    ): void
+    {
+
+        $secret =
+            (string)(
+                $result['user_secret']
+                ?? ''
+            );
+
+        if ($secret === '') {
+
+            return;
+
+        }
+
+        $this->secrets->set(
+            $transport,
+            $externalUserId,
+            $secret
+        );
+
+    }
     /**
      * ----------------------------------------------------------
      * POST JSON.

@@ -40,6 +40,19 @@ CREATE TABLE IF NOT EXISTS `mai_users` (
         COLLATE utf8mb4_unicode_ci
         NULL DEFAULT NULL,
 
+    -- Персональный секрет идентичности.
+    --
+    -- Подтверждает, что запрос к профилю касается
+    -- именно этого пользователя: знание общего секрета
+    -- транспорта не даёт доступа к чужому профилю.
+    --
+    -- Значение выдаётся серверной частью при регистрации
+    -- и хранится на стороне транспорта.
+    `profile_secret` VARCHAR(64)
+        CHARACTER SET utf8mb4
+        COLLATE utf8mb4_unicode_ci
+        NULL DEFAULT NULL,
+
     `role` ENUM('admin', 'user')
         CHARACTER SET utf8mb4
         COLLATE utf8mb4_unicode_ci
@@ -119,6 +132,10 @@ CREATE TABLE IF NOT EXISTS `mai_user_identities` (
     KEY `idx_user_id` (`user_id`),
     KEY `idx_transport` (`transport`),
     KEY `idx_external_user_id` (`external_user_id`),
+
+    -- Одна идентичность на пару транспорт + внешний ID.
+    UNIQUE KEY `uq_transport_external`
+        (`transport`, `external_user_id`),
 
     CONSTRAINT `fk_identity_user`
         FOREIGN KEY (`user_id`)
@@ -388,4 +405,32 @@ ON DUPLICATE KEY UPDATE
 
 -- ============================================================
 -- Конец database.sql
+-- ============================================================
+
+
+-- ============================================================
+-- Обновление существующей базы (текущая поставка MailPilot)
+-- ============================================================
+--
+-- Если база создана ранее, добавьте колонку и уникальный
+-- индекс вручную:
+--
+--     ALTER TABLE `mai_user_identities`
+--         ADD COLUMN `profile_secret` VARCHAR(64)
+--         CHARACTER SET utf8mb4
+--         COLLATE utf8mb4_unicode_ci
+--         NULL DEFAULT NULL AFTER `last_name`;
+--
+--     ALTER TABLE `mai_user_identities`
+--         ADD UNIQUE KEY `uq_transport_external`
+--         (`transport`, `external_user_id`);
+--
+-- Перед добавлением уникального индекса проверьте, что
+-- дубликатов нет:
+--
+--     SELECT transport, external_user_id, COUNT(*) AS c
+--       FROM mai_user_identities
+--      GROUP BY transport, external_user_id
+--     HAVING c > 1;
+--
 -- ============================================================

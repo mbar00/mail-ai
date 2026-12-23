@@ -526,6 +526,85 @@ error_log(
 
 /**
  * ----------------------------------------------------------
+ * Получить персональный секрет идентичности.
+ * ----------------------------------------------------------
+ *
+ * Секрет подтверждает, что запрос к профилю касается
+ * именно этого пользователя: знание общего секрета
+ * транспорта не даёт доступа к чужому профилю.
+ *
+ * ----------------------------------------------------------
+ */
+public function findIdentitySecret(
+    string $transport,
+    string $externalUserId
+): ?string
+{
+    $sql = "
+        SELECT profile_secret
+        FROM mai_user_identities
+        WHERE transport = :transport
+          AND external_user_id = :external_user_id
+        LIMIT 1
+    ";
+
+    $stmt = $this->pdo->prepare($sql);
+
+    $stmt->execute([
+        'transport'        => $transport,
+        'external_user_id' => $externalUserId
+    ]);
+
+    $row = $stmt->fetch();
+
+    if ($row === false) {
+
+        return null;
+
+    }
+
+    $secret = (string)(
+        $row['profile_secret']
+        ?? ''
+    );
+
+    return
+        $secret === ''
+            ? null
+            : $secret;
+}
+
+/**
+ * ----------------------------------------------------------
+ * Сохранить персональный секрет идентичности.
+ * ----------------------------------------------------------
+ */
+public function setIdentitySecret(
+    string $transport,
+    string $externalUserId,
+    string $secret
+): bool
+{
+    $sql = "
+        UPDATE mai_user_identities
+        SET profile_secret = :profile_secret
+        WHERE transport = :transport
+          AND external_user_id = :external_user_id
+    ";
+
+    $stmt = $this->pdo->prepare($sql);
+
+    $stmt->execute([
+        'profile_secret'   => $secret,
+        'transport'        => $transport,
+        'external_user_id' => $externalUserId
+    ]);
+
+    return $stmt->rowCount() > 0;
+}
+
+/**
+ * ----------------------------------------------------------
  * Обновить сведения идентичности.
  * ----------------------------------------------------------
  */

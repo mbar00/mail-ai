@@ -261,6 +261,48 @@ class AuthenticationService
 
     /**
      * ----------------------------------------------------------
+     * Выдать (или вернуть) персональный секрет пользователя.
+     * ----------------------------------------------------------
+     *
+     * Секрет подтверждает принадлежность профиля
+     * конкретному пользователю: знание общего секрета
+     * транспорта не даёт доступа к чужому профилю.
+     *
+     * ----------------------------------------------------------
+     */
+    public function issueUserSecret(
+        string $transport,
+        string $externalUserId
+    ): ?string
+    {
+
+        $secret = $this->users->findIdentitySecret(
+            $transport,
+            $externalUserId
+        );
+
+        if ($secret !== null) {
+
+            return $secret;
+
+        }
+
+        $secret = bin2hex(
+            random_bytes(32)
+        );
+
+        $this->users->setIdentitySecret(
+            $transport,
+            $externalUserId,
+            $secret
+        );
+
+        return $secret;
+    }
+
+
+    /**
+     * ----------------------------------------------------------
      * Регистрация пользователя.
      * ----------------------------------------------------------
      *
@@ -362,7 +404,12 @@ $userId = $this->users->createUser(
             return [
                 'success' => true,
                 'role'    => 'admin',
-                'message' => 'Администратор зарегистрирован.'
+                'message' => 'Администратор зарегистрирован.',
+                'user_secret' =>
+                    $this->issueUserSecret(
+                        $transport,
+                        $externalUserId
+                    )
             ];
         }
 
@@ -430,7 +477,12 @@ $userId = $this->users->createUser(
             return [
                 'success' => true,
                 'role'    => 'user',
-                'message' => 'Пользователь зарегистрирован.'
+                'message' => 'Пользователь зарегистрирован.',
+                'user_secret' =>
+                    $this->issueUserSecret(
+                        $transport,
+                        $externalUserId
+                    )
             ];
         }
 

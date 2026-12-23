@@ -12,6 +12,8 @@ require_once PROJECT_ROOT . '/core/Logger.php';
 require_once PROJECT_ROOT . '/core/Database.php';
 require_once PROJECT_ROOT . '/core/UserRepository.php';
 require_once PROJECT_ROOT . '/core/ProfileRepository.php';
+require_once PROJECT_ROOT . '/core/SecretBox.php';
+require_once PROJECT_ROOT . '/core/RequestGuard.php';
 
 $logger = new Logger($config);
 
@@ -225,6 +227,165 @@ try {
 
     /*
      * ----------------------------------------------------------
+     * Привязка запроса к пользователю.
+     * ----------------------------------------------------------
+     *
+     * Знание общего секрета транспорта само по себе
+     * не должно давать доступ к профилю другого
+     * пользователя. Поэтому запрос подписывается
+     * общим секретом (защита от подделки и повтора)
+     * и подтверждается персональным секретом
+     * пользователя.
+     *
+     * Персональный секрет выдаётся при регистрации
+     * и при первом обращении к профилю, если он
+     * ещё не был выдан.
+     *
+     * ----------------------------------------------------------
+     */
+
+    $sharedSecret =
+        $expectedToken;
+
+    $storedUserSecret =
+        $users->findIdentitySecret(
+            $transport,
+            $externalUserId
+        );
+
+    $providedUserSecret =
+        (string)(
+            $request['user_secret']
+            ?? ''
+        );
+
+    $issuedUserSecret = null;
+
+    if ($providedUserSecret !== '') {
+
+        /*
+         * ------------------------------------------------------
+         * Персональный секрет пользователя.
+         * ------------------------------------------------------
+         */
+
+        if (
+            $storedUserSecret === null
+            ||
+            !hash_equals(
+                $storedUserSecret,
+                $providedUserSecret
+            )
+        ) {
+
+            $logger->warning(
+                'profile',
+                'Profile request rejected: invalid user secret'
+            );
+
+            http_response_code(403);
+
+            echo json_encode(
+                [
+                    'success' => false,
+                    'message' => 'Invalid user secret'
+                ],
+                JSON_UNESCAPED_UNICODE
+            );
+
+            exit;
+
+        }
+
+    } else {
+
+        /*
+         * ------------------------------------------------------
+         * Подпись запроса общим секретом.
+         * ------------------------------------------------------
+         */
+
+        $canonical =
+            SecretBox::canonical(
+                $action,
+                $transport,
+                $externalUserId,
+                (string)(
+                    $request['field']
+                    ?? ''
+                ),
+                (string)(
+                    $request['timestamp']
+                    ?? ''
+                ),
+                (string)(
+                    $request['nonce']
+                    ?? ''
+                )
+            );
+
+        $guard =
+            new RequestGuard(
+                PROJECT_ROOT
+                . '/cache/profile_nonces.json'
+            );
+
+        if (
+            !$guard->verify(
+                $request,
+                $sharedSecret,
+                $canonical
+            )
+        ) {
+
+            $logger->warning(
+                'profile',
+                'Profile request rejected: invalid signature'
+            );
+
+            http_response_code(403);
+
+            echo json_encode(
+                [
+                    'success' => false,
+                    'message' => 'Invalid signature'
+                ],
+                JSON_UNESCAPED_UNICODE
+            );
+
+            exit;
+
+        }
+
+    }
+
+
+    /*
+     * ----------------------------------------------------------
+     * Персональный секрет выдаётся один раз:
+     * транспорт сохраняет его и передаёт
+     * при следующих обращениях.
+     * ----------------------------------------------------------
+     */
+
+    if ($storedUserSecret === null) {
+
+        $issuedUserSecret =
+            bin2hex(
+                random_bytes(32)
+            );
+
+        $users->setIdentitySecret(
+            $transport,
+            $externalUserId,
+            $issuedUserSecret
+        );
+
+    }
+
+
+    /*
+     * ----------------------------------------------------------
      * GET PROFILE
      * ----------------------------------------------------------
      */
@@ -237,13 +398,49 @@ try {
             );
 
 
+        /*
+         * ----------------------------------------------------------
+         * Пароль почтового ящика передаётся только
+         * в зашифрованном виде.
+         *
+         * Открытое значение в ответе не возвращается:
+         * его получает транспорт, расшифровав значение
+         * общим секретом.
+         * ----------------------------------------------------------
+         */
+
+        if (is_array($profile)) {
+
+            $plainPassword =
+                (string)(
+                    $profile['password']
+                    ?? ''
+                );
+
+            if ($plainPassword !== '') {
+
+                $profile['password_enc'] =
+                    SecretBox::encrypt(
+                        $plainPassword,
+                        $sharedSecret
+                    );
+
+            }
+
+            unset($profile['password']);
+
+        }
+
+
         echo json_encode(
 
             [
 
                 'success' => true,
 
-                'profile' => $profile
+                'profile' => $profile,
+
+                'user_secret' => $issuedUserSecret
 
             ],
 
@@ -393,6 +590,55 @@ try {
             );
 
 
+        /*
+         * ----------------------------------------------------------
+         * Пароль почтового ящика принимается
+         * в зашифрованном виде.
+         *
+         * Открытое значение поддерживается для
+         * совместимости с прежними версиями
+         * транспорта, но фиксируется в журнале.
+         * ----------------------------------------------------------
+         */
+
+        if ($field === 'password') {
+
+            $encryptedValue =
+                (string)(
+                    $request['value_enc']
+                    ?? ''
+                );
+
+            if ($encryptedValue !== '') {
+
+                $decrypted =
+                    SecretBox::decrypt(
+                        $encryptedValue,
+                        $sharedSecret
+                    );
+
+                if ($decrypted === null) {
+
+                    throw new Exception(
+                        'Unable to decrypt value'
+                    );
+
+                }
+
+                $value = $decrypted;
+
+            } elseif ($value !== '') {
+
+                $logger->warning(
+                    'profile',
+                    'Profile password received in plain text'
+                );
+
+            }
+
+        }
+
+
         if ($field === '') {
 
             throw new Exception(
@@ -467,7 +713,9 @@ try {
 
             [
 
-                'success' => true
+                'success' => true,
+
+                'user_secret' => $issuedUserSecret
 
             ],
 

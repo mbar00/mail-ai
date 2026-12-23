@@ -6,6 +6,8 @@ require_once __DIR__ . '/TextSplitter.php';
 require_once __DIR__ . '/AuthenticationClient.php';
 require_once __DIR__ . '/RegistrationState.php';
 require_once __DIR__ . '/SetupState.php';
+require_once __DIR__ . '/SecretBox.php';
+require_once __DIR__ . '/UserSecretStore.php';
 require_once __DIR__ . '/ProfileClient.php';
 /**
  * ----------------------------------------------------------

@@ -135,6 +135,12 @@ Content-Type: application/json
 Секрет из `config.php` и секрет подписки должны совпадать: он передаётся
 в заголовке `X-Max-Bot-Api-Secret`.
 
+Подписку можно создать штатным инструментом из комплекта поставки:
+
+```bash
+php transport/tools/maxSubscription.php https://<transport-host>/transport/maxReceiver.php
+```
+
 ---
 
 ## Конфигурация
